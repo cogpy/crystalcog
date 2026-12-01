@@ -205,9 +205,9 @@ inheritance = atomspace.add_inheritance_link(
 
 ### PLN Reasoning
 ```crystal
-pln = PLN::Engine.new(atomspace)
+pln = PLN::PLNEngine.new(atomspace)
 pln.add_rule(PLN::DeductionRule.new)
-results = pln.forward_chain(max_steps: 10)
+results = pln.forward_chain(AtomSpace::AtomType::INHERITANCE_LINK, max_steps: 10)
 ```
 
 ### Pattern Matching
