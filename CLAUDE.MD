@@ -255,7 +255,7 @@ atoms = NLP.process_text("The dog is a mammal.", atomspace)
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `DISABLE_ROCKSDB` | Skip RocksDB storage backend | unset |
-| `CRYSTALCOG_LOG_LEVEL` | Logging verbosity | INFO |
+| `CRYSTALCOG_LOG_LEVEL` | Engine CLI: presence preserves the logger level; absence sets WARN | unset |
 | `COGSERVER_PORT` | CogServer HTTP port | 18080 |
 | `COGSERVER_TELNET_PORT` | CogServer Telnet port | 17001 |
 
