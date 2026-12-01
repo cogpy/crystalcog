@@ -213,7 +213,7 @@ results = pln.forward_chain(AtomSpace::AtomType::INHERITANCE_LINK, max_steps: 10
 ### Pattern Matching
 ```crystal
 matcher = PatternMatching::PatternMatcher.new(atomspace)
-pattern = PatternMatching::Pattern.new
+pattern = PatternMatching::Pattern.new(concept)
 results = matcher.match(pattern)
 ```
 
