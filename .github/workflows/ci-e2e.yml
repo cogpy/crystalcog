@@ -7,6 +7,8 @@ on:
       - 'src/**'
       - 'spec/**'
       - 'scripts/ci-smoke.sh'
+      - 'scripts/run_isolated_specs.py'
+      - 'scripts/validation/test_isolated_specs.py'
       - 'benchmarks/**'
       - 'shard.yml'
       - 'shard.lock'
@@ -78,6 +80,37 @@ jobs:
         with:
           name: crystalcog-binaries
           path: bin/
+
+  isolated-entrypoints:
+    name: Isolated entrypoint specs
+    runs-on: ubuntu-24.04
+    # Ten files at <=180s each, plus setup/artifact margin. Keep this independent
+    # of the existing build/full-suite job so neither gate consumes its budget.
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: ${{ env.CRYSTAL_VERSION }}
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev libpq-dev librocksdb-dev libevent-dev libssl-dev libyaml-dev libpcre2-dev
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/shards
+            ~/.cache/crystal
+          key: crystal-${{ runner.os }}-${{ env.CRYSTAL_VERSION }}-${{ hashFiles('shard.yml', 'shard.lock') }}
+      - name: Install exact locked dependencies
+        run: shards install --verbose --frozen && shards check
+      - name: Run entrypoint specs in separate compilation units
+        run: python3 scripts/run_isolated_specs.py --timeout 180
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-spec-results
+          path: isolated-spec-results/
 
   benchmarks:
     name: Incoming-index performance
