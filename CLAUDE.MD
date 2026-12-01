@@ -219,8 +219,7 @@ results = matcher.match(pattern)
 
 ### NLP Processing
 ```crystal
-processor = NLP::TextProcessor.new(atomspace)
-atoms = processor.process("The dog is a mammal.")
+atoms = NLP.process_text("The dog is a mammal.", atomspace)
 ```
 
 ## Dependencies
