@@ -59,6 +59,23 @@ Measured on 4 CPU cores with Qwen3-0.6B:
 
 The logits match an independent NumPy implementation of Qwen3 (top-5 token ids identical, values equal to 3 decimals). Run that check with `QWEN3_MODEL_DIR=<snapshot> crystal spec spec/integrations/platform/aphrodite_jax_spec.cr`.
 
+Model construction checks every required weight tensor's exact rank and shape
+against `config.json` before reading payloads or allocating inference caches.
+The error names the tensor and expected/actual shape; matching byte counts do
+not make a transposed or wrongly ranked tensor valid. An untied model requires
+`lm_head.weight`; only `tie_word_embeddings: true` permits a missing head to
+reuse the input embeddings. A supplied head is shape-checked in either mode.
+
+Run the offline loader-contract tests without downloading weights:
+
+```bash
+env -u QWEN3_MODEL_DIR crystal spec spec/integrations/platform/aphrodite_jax_model_contract_spec.cr
+```
+
+These tests use the tiny local fixture and validate rejection/loader behavior,
+not real Qwen3 reference logits. The environment-conditional real-weight tests
+remain pending unless a genuine snapshot is provided through `QWEN3_MODEL_DIR`.
+
 ## Running it
 
 ```bash

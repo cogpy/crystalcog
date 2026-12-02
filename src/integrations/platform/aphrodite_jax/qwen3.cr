@@ -89,6 +89,7 @@ module AphroditeJax
 
     def initialize(@config : Qwen3Config, tensors : TensorSet, @max_len : Int32)
       c = @config
+      validate_tensor_shapes(c, tensors)
       @embed = tensors.bf16("model.embed_tokens.weight")
       @lm_head = tensors.has?("lm_head.weight") ? tensors.bf16("lm_head.weight") : @embed
       @final_norm = tensors.f32("model.norm.weight")
@@ -99,6 +100,48 @@ module AphroditeJax
       half = c.head_dim // 2
       @logits = Slice(Float32).new(c.vocab)
       @inv_freq = (0...half).map { |i| 1.0 / (c.rope_theta ** (2.0 * i / c.head_dim)) }
+    end
+
+    # Kernel dimensions come from config, not the file's flat payload length.
+    # Validate every tensor's metadata before reading any weights or allocating
+    # caches, including when callers construct Qwen3 directly rather than load.
+    private def validate_tensor_shapes(c : Qwen3Config, tensors : TensorSet)
+      d = c.hidden.to_i64
+      q = c.heads.to_i64 * c.head_dim
+      kv = c.kv_heads.to_i64 * c.head_dim
+      m = c.intermediate.to_i64
+      v = c.vocab.to_i64
+      hd = c.head_dim.to_i64
+      require_tensor_shape(tensors, "model.embed_tokens.weight", [v, d])
+      require_tensor_shape(tensors, "model.norm.weight", [d])
+      # Only explicitly tied models may reuse embeddings for a missing head.
+      if tensors.has?("lm_head.weight") || !c.tie_embeddings
+        require_tensor_shape(tensors, "lm_head.weight", [v, d])
+      end
+      c.layers.times do |i|
+        p = "model.layers.#{i}."
+        require_tensor_shape(tensors, "#{p}input_layernorm.weight", [d])
+        require_tensor_shape(tensors, "#{p}post_attention_layernorm.weight", [d])
+        require_tensor_shape(tensors, "#{p}self_attn.q_norm.weight", [hd])
+        require_tensor_shape(tensors, "#{p}self_attn.k_norm.weight", [hd])
+        require_tensor_shape(tensors, "#{p}self_attn.q_proj.weight", [q, d])
+        require_tensor_shape(tensors, "#{p}self_attn.k_proj.weight", [kv, d])
+        require_tensor_shape(tensors, "#{p}self_attn.v_proj.weight", [kv, d])
+        require_tensor_shape(tensors, "#{p}self_attn.o_proj.weight", [d, q])
+        require_tensor_shape(tensors, "#{p}mlp.gate_proj.weight", [m, d])
+        require_tensor_shape(tensors, "#{p}mlp.up_proj.weight", [m, d])
+        require_tensor_shape(tensors, "#{p}mlp.down_proj.weight", [d, m])
+      end
+    end
+
+    private def require_tensor_shape(tensors : TensorSet, name : String, expected : Array(Int64))
+      unless tensors.has?(name)
+        raise ArgumentError.new("#{name}: missing required tensor; expected shape #{expected.inspect}")
+      end
+      actual = tensors.shape(name)
+      unless actual == expected
+        raise ArgumentError.new("#{name}: expected shape #{expected.inspect}, got #{actual.inspect}")
+      end
     end
 
     # Run `tokens` at positions start_pos... through the model, filling the
