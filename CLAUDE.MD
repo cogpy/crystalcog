@@ -205,22 +205,21 @@ inheritance = atomspace.add_inheritance_link(
 
 ### PLN Reasoning
 ```crystal
-pln = PLN::Engine.new(atomspace)
+pln = PLN::PLNEngine.new(atomspace)
 pln.add_rule(PLN::DeductionRule.new)
-results = pln.forward_chain(max_steps: 10)
+results = pln.forward_chain(AtomSpace::AtomType::INHERITANCE_LINK, max_steps: 10)
 ```
 
 ### Pattern Matching
 ```crystal
 matcher = PatternMatching::PatternMatcher.new(atomspace)
-pattern = PatternMatching::Pattern.new
+pattern = PatternMatching::Pattern.new(concept)
 results = matcher.match(pattern)
 ```
 
 ### NLP Processing
 ```crystal
-processor = NLP::TextProcessor.new(atomspace)
-atoms = processor.process("The dog is a mammal.")
+atoms = NLP.process_text("The dog is a mammal.", atomspace)
 ```
 
 ## Dependencies
@@ -256,9 +255,7 @@ atoms = processor.process("The dog is a mammal.")
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `DISABLE_ROCKSDB` | Skip RocksDB storage backend | unset |
-| `CRYSTALCOG_LOG_LEVEL` | Logging verbosity | INFO |
-| `COGSERVER_PORT` | CogServer HTTP port | 18080 |
-| `COGSERVER_TELNET_PORT` | CogServer Telnet port | 17001 |
+| `CRYSTALCOG_LOG_LEVEL` | Engine CLI: presence preserves the logger level; absence sets WARN | unset |
 
 ## CI/CD Notes
 

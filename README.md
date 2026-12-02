@@ -22,6 +22,7 @@ a specific feature.
 Install Crystal 1.10.1 or newer, the Crystal package manager (`shards`), and
 the native libraries required by the storage backends you intend to build.
 `scripts/install-crystal.sh` can install Crystal on supported systems.
+To install missing Crystal for strict verification, run `./scripts/install-crystal.sh --method binary --version <ci-pin>` with `CRYSTAL_VERSION` from `.github/workflows/ci-e2e.yml` before formatting.
 
 ### Installation
 
