@@ -251,6 +251,8 @@ module AtomSpace
     getter commit_index : UInt64 = 0_u64
     # How many of them it has applied.
     getter last_applied : UInt64 = 0_u64
+    # The committed index the state file holds.
+    @kept_commit : UInt64 = 0_u64
     # The snapshot the log was cut short behind: the last entry it covers
     # and that entry's term, the application's state as given to
     # `compact`, and the atoms placed through the log by then.
@@ -299,6 +301,10 @@ module AtomSpace
         # What a snapshot covers was committed.
         @commit_index = @last_applied = @snapshot_index
       end
+      # What was known to be committed stays committed: it is applied at
+      # `start`, without waiting to hear from a leader.
+      @commit_index = Math.max(@commit_index, kept.commit)
+      @kept_commit = @commit_index
       @cluster_nodes = Hash(String, ClusterNodeInfo).new
       @vector_clock = Hash(String, UInt64).new
       @pending_sync_ops = [] of SyncOperation
@@ -329,9 +335,10 @@ module AtomSpace
     def start
       return if @running
 
-      # A kept snapshot is the state to start from; the entries after it
-      # are applied once a leader says they are committed.
+      # A kept snapshot is the state to start from, and the entries after
+      # it that were known to be committed are applied on it.
       restore_snapshot unless @restored
+      apply_committed
       @running = true
       @local_node.status = NodeStatus::Active
       @vector_clock[@node_id] = 0_u64
@@ -1467,9 +1474,19 @@ module AtomSpace
             place(entry.data)
           end
         end
+        keep_commit
       ensure
         @applying = false
       end
+    end
+
+    # Note in the state file how far the log is committed. The line is not
+    # waited for: losing it only means applying from further back after a
+    # restart, which `on_commit` handlers are ready for.
+    private def keep_commit : Nil
+      return unless @commit_index > @kept_commit
+      @kept_commit = @commit_index
+      persist([{"commit" => @commit_index.to_i64}.to_json], sync: false)
     end
 
     # A leader hands over entries. They are taken when this node's log
@@ -1665,20 +1682,22 @@ module AtomSpace
 
     # What a state file holds.
     record KeptState, node_id : String?, term : UInt64, voted_for : String?,
-      log : Array(ClusterLogEntry), snapshot : KeptSnapshot?
+      log : Array(ClusterLogEntry), snapshot : KeptSnapshot?, commit : UInt64 = 0_u64
 
     # What a state file holds: the member's id, its term, its vote, its
     # snapshot and its log. The file is a journal of JSON lines, each a
     # change: the id, a term with the vote given in it, a snapshot that
-    # the log after it follows, an entry added to the log, or the log cut
-    # back to the entry it ends with. A last line torn by a crash is not
-    # a change that was ever answered for, and is left out.
+    # the log after it follows, an entry added to the log, the log cut
+    # back to the entry it ends with, or how far it is committed. A last
+    # line torn by a crash is not a change that was ever answered for, and
+    # is left out.
     def self.read_state(path : String?) : KeptState
       id = nil
       term = 0_u64
       voted_for = nil
       log = [] of ClusterLogEntry
       snapshot = nil
+      commit = 0_u64
       return KeptState.new(id, term, voted_for, log, snapshot) unless path && File.exists?(path)
 
       File.each_line(path) do |line|
@@ -1699,9 +1718,13 @@ module AtomSpace
           base = snapshot.try(&.index) || 0_u64
           held = base + log.size
           log.pop((held - through).to_i) if held > through && through >= base
+        elsif kept = record["commit"]?
+          commit = Math.max(commit, kept.as_i64.to_u64)
         end
       end
-      KeptState.new(id, term, voted_for, log, snapshot)
+      # Never past the entries that are held.
+      commit = Math.min(commit, (snapshot.try(&.index) || 0_u64) + log.size)
+      KeptState.new(id, term, voted_for, log, snapshot, commit)
     end
 
     # Write the whole state afresh, in place of the journal so far.
@@ -1717,18 +1740,19 @@ module AtomSpace
                                     "data" => @snapshot_data, "atoms" => @placed.values}}.to_json)
         end
         @log.each { |entry| file.puts({"entry" => entry.to_h}.to_json) }
+        file.puts({"commit" => @commit_index.to_i64}.to_json) if @commit_index > @snapshot_index
         file.fsync
       end
       File.rename(fresh, path)
     end
 
     # Add changes to the journal, and have them on disk before going on.
-    private def persist(lines : Array(String)) : Nil
+    private def persist(lines : Array(String), sync : Bool = true) : Nil
       path = @state_path || return
       return if lines.empty?
       File.open(path, "a") do |file|
         lines.each { |line| file.puts(line) }
-        file.fsync
+        file.fsync if sync
       end
     rescue ex
       CogUtil::Logger.error("Cluster state not written to #{@state_path}: #{ex.message}")

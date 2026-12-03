@@ -161,6 +161,11 @@ module PaphosBackend
     # How often an open event stream gets a comment line when nothing
     # happens. Writing is how the server notices a client that went away.
     property stream_keepalive : Time::Span = 15.seconds
+    # When a client stops sending, it has either gone or only closed its
+    # sending side. The stream writes at once and again after this long:
+    # a client that has gone refuses the second write, and one that is
+    # still reading keeps its stream.
+    property stream_probe : Time::Span = 500.milliseconds
     # Event streams being served now.
     getter active_streams = 0
     @stopped = false
@@ -719,8 +724,8 @@ module PaphosBackend
       owner_id = user.id
 
       # The connection itself is taken over, so that it can be read as
-      # well as written: a client that hangs up is seen at once, not at
-      # the next write.
+      # well as written: a client that hangs up is seen within a probe,
+      # not at the next keep-alive.
       response.upgrade do |io|
         serve_stream(io, owner_id, after, types, waiter)
       end
@@ -729,16 +734,19 @@ module PaphosBackend
     private def serve_stream(io : IO, owner_id : Int64, after : Int64, types : Array(String)?,
                              waiter : Channel(Nil)) : Nil
       gone = false
-      # A client has nothing more to say, so the end of what it sends, or
-      # an error reading it, means it has left.
+      # A client has nothing more to say. An error reading means it has
+      # left; the end of what it sends means it has left or has closed
+      # only its sending side, which the next writes tell apart.
+      input_ended = false
       spawn do
         begin
           scratch = Bytes.new(64)
           while io.read(scratch) > 0
           end
+          input_ended = true
         rescue IO::Error
-        ensure
           gone = true
+        ensure
           select
           when waiter.send(nil)
           else
@@ -747,17 +755,25 @@ module PaphosBackend
       end
 
       last_write = Time.monotonic
+      # Writes since the client stopped sending.
+      probes = 0
       begin
         io << ": stream open\n\n"
         io.flush
         until @stopped || gone
           pending = events_for(owner_id, after, types, EVENT_LIMIT)
           if pending.empty?
-            quiet = @stream_keepalive - (Time.monotonic - last_write)
+            # A client that has gone answers the first write after it
+            # stopped sending by resetting the connection, and the second
+            # write fails. Two that go through mean it is still reading.
+            probing = input_ended && probes < 2
+            interval = probing ? (probes == 0 ? Time::Span.zero : @stream_probe) : @stream_keepalive
+            quiet = interval - (Time.monotonic - last_write)
             if quiet <= Time::Span.zero
               io << ": keep-alive\n\n"
               io.flush
               last_write = Time.monotonic
+              probes += 1 if input_ended
               next
             end
             # Sleeps until this user has a new event, the client leaves or
@@ -775,6 +791,7 @@ module PaphosBackend
           end
           io.flush
           last_write = Time.monotonic
+          probes += 1 if input_ended
         end
       rescue IO::Error
         # The client closed the connection.
