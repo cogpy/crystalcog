@@ -24,19 +24,61 @@ module AphroditeJax
     def initialize(json : JSON::Any)
       type = json["model_type"]?.try(&.as_s?)
       raise ArgumentError.new("unsupported model_type #{type.inspect}; only qwen3 is implemented") unless type == "qwen3"
-      @hidden = json["hidden_size"].as_i
-      @layers = json["num_hidden_layers"].as_i
-      @heads = json["num_attention_heads"].as_i
-      @kv_heads = json["num_key_value_heads"]?.try(&.as_i?) || @heads
-      @head_dim = json["head_dim"]?.try(&.as_i?) || @hidden // @heads
-      @intermediate = json["intermediate_size"].as_i
-      @vocab = json["vocab_size"].as_i
-      @rope_theta = json["rope_theta"]?.try { |v| v.as_f? || v.as_i64?.try(&.to_f) } || 10000.0
-      @eps = (json["rms_norm_eps"]?.try(&.as_f?) || 1e-6).to_f32
+      @hidden = positive_dimension(json, "hidden_size")
+      @layers = positive_dimension(json, "num_hidden_layers")
+      @heads = positive_dimension(json, "num_attention_heads")
+      @kv_heads = positive_dimension(json, "num_key_value_heads", @heads)
+      @head_dim = if json.as_h.has_key?("head_dim")
+                    positive_dimension(json, "head_dim")
+                  else
+                    unless @hidden % @heads == 0
+                      raise ArgumentError.new("head_dim: hidden_size must be divisible by num_attention_heads when head_dim is omitted")
+                    end
+                    @hidden // @heads
+                  end
+      unless @head_dim.even?
+        raise ArgumentError.new("head_dim: must be even for rotate-half RoPE, got #{@head_dim}")
+      end
+      unless @heads % @kv_heads == 0
+        raise ArgumentError.new("num_key_value_heads: must divide num_attention_heads (#{@heads}), got #{@kv_heads}")
+      end
+      @intermediate = positive_dimension(json, "intermediate_size")
+      @vocab = positive_dimension(json, "vocab_size")
+      @rope_theta = positive_finite_number(json, "rope_theta", 10000.0)
+      epsilon = positive_finite_number(json, "rms_norm_eps", 1e-6)
+      if epsilon > Float32::MAX
+        raise ArgumentError.new("rms_norm_eps: must remain positive and finite as Float32")
+      end
+      @eps = epsilon.to_f32
+      unless @eps.finite? && @eps > 0
+        raise ArgumentError.new("rms_norm_eps: must remain positive and finite as Float32")
+      end
       @tie_embeddings = json["tie_word_embeddings"]?.try(&.as_bool?) || false
       eos = json["eos_token_id"]?
       @eos_ids = eos.try(&.as_a?).try(&.map(&.as_i)) || eos.try(&.as_i?).try { |i| [i] } || [] of Int32
       @bos_id = json["bos_token_id"]?.try(&.as_i?)
+    end
+
+    # Defaults apply only to omitted fields, never explicit null/wrong types.
+    private def positive_dimension(json : JSON::Any, key : String, default : Int32? = nil) : Int32
+      unless value = json[key]?
+        return default if default
+        raise ArgumentError.new("#{key}: missing required positive Int32 integer")
+      end
+      number = value.as_i64?
+      unless number && 0 < number <= Int32::MAX
+        raise ArgumentError.new("#{key}: expected a positive Int32 integer, got #{value.inspect}")
+      end
+      number.to_i32
+    end
+
+    private def positive_finite_number(json : JSON::Any, key : String, default : Float64) : Float64
+      return default unless value = json[key]?
+      number = value.as_f?
+      unless number && number.finite? && number > 0
+        raise ArgumentError.new("#{key}: expected a positive finite number, got #{value.inspect}")
+      end
+      number
     end
   end
 

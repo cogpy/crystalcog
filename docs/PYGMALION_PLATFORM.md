@@ -66,9 +66,20 @@ not make a transposed or wrongly ranked tensor valid. An untied model requires
 `lm_head.weight`; only `tie_word_embeddings: true` permits a missing head to
 reuse the input embeddings. A supplied head is shape-checked in either mode.
 
+Configuration is checked before opening tensor files: dimensions must be
+positive Int32 integers, query heads must be divisible by KV heads, and
+`head_dim` must be even for rotate-half RoPE. An omitted `head_dim` is inferred
+only when hidden size is divisible by query heads. An explicit width may still
+make `num_attention_heads * head_dim` differ from hidden size. `rope_theta` and
+`rms_norm_eps` must be positive finite numbers; epsilon must stay positive and
+finite after conversion to Float32. Defaults apply only to omitted fields,
+not explicit null, wrong types or invalid supplied values. Errors name the
+invalid field instead of deferring failure to arithmetic or unsafe kernels.
+
 Run the offline loader-contract tests without downloading weights:
 
 ```bash
+env -u QWEN3_MODEL_DIR crystal spec spec/integrations/platform/aphrodite_jax_config_contract_spec.cr
 env -u QWEN3_MODEL_DIR crystal spec spec/integrations/platform/aphrodite_jax_model_contract_spec.cr
 ```
 
