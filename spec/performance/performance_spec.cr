@@ -662,10 +662,10 @@ describe "CrystalCog Performance Tests" do
       # Calculate memory metrics (use Int64 to avoid UInt64 underflow when GC reclaims memory)
       memory_used_before = (before_reasoning_memory.to_i64 - initial_memory.to_i64).abs
       memory_per_atom_before = if atoms_before > 0
-                                  memory_used_before // atoms_before
-                                else
-                                  0_i64
-                                end
+                                 memory_used_before // atoms_before
+                               else
+                                 0_i64
+                               end
       total_memory_increase = (after_reasoning_memory.to_i64 - before_reasoning_memory.to_i64)
       new_atoms = atoms_after - atoms_before
 
