@@ -213,7 +213,7 @@ node.join_cluster(seed_host, seed_port)
 - The file is a journal of JSON lines. It is written afresh in its shortest form each time it is read, and a last line torn by a crash is passed over.
 - A committed entry stays committed, so the member applies what it knew to be committed at `start`, from the first entry after its snapshot, without waiting to hear from a leader. `on_commit` handlers see those commands again after a restart: register them before `start`, and let them rebuild what they build. The rest it learns from the leader as before.
 - The committed index is noted without waiting for the disk. A note lost in a crash only means the member knows less to be committed when it comes back, and learns the rest from the leader. A note never counts for more entries than the log holds.
-- Membership is not kept either: the member joins again through a seed, under its old id. The leader then hands it only what it missed.
+- The members it knows are not kept: the member joins again through a seed, under its old id. The leader then hands it only what it missed. Who votes, once changed through the log, is kept with the log (see below).
 - Without a state path a member keeps all this in memory and is a new member each time.
 
 ### Cutting the Log Short
@@ -228,10 +228,29 @@ node.compact(current_state)                          # => the last entry it cove
 - `compact` covers every entry the member has applied. `state` is anything that turns into JSON: the application's state with those commands applied, as `on_restore` will be given it. The atoms placed through the log (`add_atom_in_order`) go in the snapshot without being asked for.
 - The entries it covers are dropped, from memory and from the state file, where the snapshot takes their place. Each member compacts when it likes.
 - A leader sends its snapshot to a member that lacks entries the leader has dropped: one that joins late, or comes back after a long time away. The member takes it when it is newer than its own, keeps what it holds after it of the same term, places the snapshot's atoms and calls `on_restore`; the entries after the snapshot then reach `on_commit` as usual.
+- The snapshot goes over in chunks of at most `snapshot_chunk_size` bytes (1 MiB unless set), one message each, so no message grows with the state. Each chunk says where in the whole it starts. The member takes them in order and answers a chunk out of place with how much it holds; the leader goes on from there. Nothing is taken until the last chunk is in.
 - A member restarted from a kept snapshot calls `on_restore` at `start`, before anything after it.
 - `log_size` is the number of the last entry, counting those a snapshot covers; `snapshot_index` the last one it covers. `log_terms` and `committed` are what follows the snapshot. `cluster_stats` has `snapshot_index`.
 
-This is Raft's election, log and snapshots. What is not there: members join and leave outside the log, by the membership messages; and a snapshot travels as one message.
+### Changing Who Votes
+
+Joining through a seed makes a node known: it is handed the log and can be asked for its vote. Who counts towards a majority can instead be put in the log, one member at a time:
+
+```crystal
+leader.add_member(newcomer.node_id)   # => the change's entry number once committed, or nil
+leader.remove_member(old.node_id)
+node.voters                           # => the ids that vote, or nil before any change
+```
+
+- A change is a "config" entry naming the members that vote. Each member counts by the latest one it holds, committed or not, from the moment it has it; an entry taken back with the rest of a log that did not prevail takes the change back with it.
+- Until the first change every member known counts, as before. The first change starts from the members the leader knows.
+- From then on a member that leaves with `stop`, or that the heartbeat drops, still counts until a change takes it out. Two of three voting members can commit when the third has gone; one of two cannot.
+- `add_member` takes a node the leader already knows. The leader first hands it the log, so that it does not hold up the next commit, and refuses one it cannot reach.
+- One change at a time: a change while the last is not committed, or before the leader has committed an entry of its own term, returns nil. So does adding a member that votes, taking out one that does not, or taking out the last one. Made on any other member, the change goes to the leader.
+- A member taken out stays known and is still handed the log. It does not stand, and the others turn down its vote requests without taking up its term, so a member that has not heard it was taken out cannot unseat the leader. A leader taken out leads until the change is committed, then steps down.
+- Snapshots and the state file keep the latest change. A member brought up from a snapshot learns who votes from it. `cluster_stats` has `voters`.
+
+This is Raft's election, log, snapshots and changes of members one at a time. What is not there: a joint change of several members at once.
 
 ## Configuration Options
 
