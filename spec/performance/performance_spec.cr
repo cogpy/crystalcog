@@ -612,8 +612,18 @@ describe "CrystalCog Performance Tests" do
       OpenCog.initialize
       pln_engine = PLN.create_engine(atomspace)
       ure_engine = URE.create_engine(atomspace)
-      
-      initial_memory = GC.stats.heap_size.to_i64
+
+      # Memory in use after a full collection. The heap's own size is not
+      # it: the collector grows the heap in steps sized against what it
+      # already holds, so after a long run one step can land inside the
+      # measurement and count tens of megabytes the atoms never used.
+      live_memory = -> {
+        GC.collect
+        stats = GC.stats
+        stats.heap_size.to_i64 - stats.free_bytes.to_i64
+      }
+
+      initial_memory = live_memory.call
 
       # Create substantial knowledge base
       num_concepts = 1000
@@ -639,16 +649,14 @@ describe "CrystalCog Performance Tests" do
         atomspace.add_evaluation_link(pred, atomspace.add_list_link([c1, c2]), tv)
       end
 
-      before_reasoning_memory = GC.stats.heap_size.to_i64
+      before_reasoning_memory = live_memory.call
       atoms_before = atomspace.size
 
       # Run reasoning
       pln_atoms = pln_engine.reason(3)
       ure_atoms = ure_engine.forward_chain(2)
 
-      GC.collect # Force cleanup
-
-      after_reasoning_memory = GC.stats.heap_size.to_i64
+      after_reasoning_memory = live_memory.call
       atoms_after = atomspace.size
 
       # Calculate memory metrics (use Int64 to avoid UInt64 underflow when GC reclaims memory)
