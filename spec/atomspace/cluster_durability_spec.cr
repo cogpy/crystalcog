@@ -112,7 +112,7 @@ describe "DistributedAtomSpaceCluster kept state" do
     end
   end
 
-  it "comes back with its log, and applies it again once it is known to be committed" do
+  it "comes back with its log, and applies what was committed at start" do
     with_state_files(1) do |paths|
       node = started(durable_node(paths[0]))
       node.start_election.should be_true
@@ -125,15 +125,21 @@ describe "DistributedAtomSpaceCluster kept state" do
       back.log_size.should eq(3)
       back.log_terms.should eq([1, 1, 1])
       back.term.should eq(1)
-      # What is committed is learned again from a leader, here itself.
-      back.commit_index.should eq(0)
-      back.committed.should be_empty
+      # It knows how far the log was committed, and has applied nothing yet.
+      back.commit_index.should eq(3)
+      back.last_applied.should eq(0)
+      seen.should be_empty
       started(back)
       begin
+        # Applied at start, with no leader to say so.
+        back.leader_id.should be_nil
+        back.last_applied.should eq(3)
+        seen.should eq([{2_u64, "a"}, {3_u64, "b"}])
+        back.committed.map(&.as_s).should eq(["a", "b"])
         back.start_election.should be_true
         back.term.should eq(2)
         back.log_terms.should eq([1, 1, 1, 2])
-        back.committed.map(&.as_s).should eq(["a", "b"])
+        # Not applied a second time.
         seen.should eq([{2_u64, "a"}, {3_u64, "b"}])
         back.propose("c").should eq(5)
       ensure
@@ -151,11 +157,14 @@ describe "DistributedAtomSpaceCluster kept state" do
       node.log_terms.should eq([1, 2])
       node.stop
 
-      back = started(durable_node(paths[0]))
+      back = durable_node(paths[0])
+      seen = applied_on(back)
+      started(back)
       begin
-        seen = applied_on(back)
         back.log_terms.should eq([1, 2])
         back.term.should eq(2)
+        # The first entry was known to be committed; the second was not.
+        seen.should eq([{1_u64, "one"}])
         append(back, 2, 2, 2, [entry(2, "three")], 3)["success"].as_bool.should be_true
         seen.should eq([{1_u64, "one"}, {2_u64, "two"}, {3_u64, "three"}])
       ensure
@@ -184,6 +193,30 @@ describe "DistributedAtomSpaceCluster kept state" do
       JSON.parse(lines[0])["node_id"].as_s.should eq(node.node_id)
       JSON.parse(lines[1])["term"].as_i64.should eq(3)
       lines[2..].map { |line| JSON.parse(line)["entry"]["data"].as_s }.should eq(["one", "two", "three"])
+    end
+  end
+
+  it "keeps how far its log is committed, but never past what it holds" do
+    with_state_files(1) do |paths|
+      node = started(durable_node(paths[0]))
+      append(node, 1, 0, 0, [entry(1, "one"), entry(1, "two"), entry(1, "three")], 2)
+      node.commit_index.should eq(2)
+      node.stop
+      # One line for the commit, after the entries it covers.
+      lines = File.read_lines(paths[0]).map { |line| JSON.parse(line) }
+      lines.last["commit"].as_i64.should eq(2)
+      AtomSpace::DistributedAtomSpaceCluster.read_state(paths[0]).commit.should eq(2)
+
+      # A commit line that names more than the log holds counts for what it holds.
+      File.open(paths[0], "a") { |file| file.puts({"commit" => 9}.to_json) }
+      AtomSpace::DistributedAtomSpaceCluster.read_state(paths[0]).commit.should eq(3)
+      # Written afresh, the journal says it once.
+      back = durable_node(paths[0])
+      back.commit_index.should eq(3)
+      File.read_lines(paths[0]).count(&.includes?(%("commit"))).should eq(1)
+
+      # Without a state path nothing is kept.
+      durable_node(nil).commit_index.should eq(0)
     end
   end
 
