@@ -202,12 +202,14 @@ describe "DistributedAtomSpaceCluster snapshots" do
       back_tally = Tally.new(back)
       back.snapshot_index.should eq(4)
       back.log_terms.should eq([1])
-      back.commit_index.should eq(4)
+      back.commit_index.should eq(5)
       started(back)
       begin
-        # Restored at start, before anything after the snapshot.
+        # Restored at start, before anything after the snapshot, which
+        # follows at once: it was committed.
         back_tally.restores.should eq([{4_u64, JSON.parse(%(["a","b"]))}])
         back.local_atomspace.get_nodes_by_name("dog").size.should eq(1)
+        back_tally.seen.should eq(["a", "b", "c"])
         back.start_election.should be_true
         back_tally.seen.should eq(["a", "b", "c"])
         back.committed.map(&.as_s).should eq(["c"])
