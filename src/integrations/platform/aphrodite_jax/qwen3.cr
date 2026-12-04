@@ -125,11 +125,13 @@ module AphroditeJax
     @buffers : Buffers? = nil
 
     def self.load(dir : String, max_len : Int32 = 2048) : Qwen3
+      raise ArgumentError.new("max_len: must be positive, got #{max_len}") unless max_len > 0
       config = Qwen3Config.new(JSON.parse(File.read(File.join(dir, "config.json"))))
       new(config, TensorSet.new(dir), max_len)
     end
 
     def initialize(@config : Qwen3Config, tensors : TensorSet, @max_len : Int32)
+      raise ArgumentError.new("max_len: must be positive, got #{@max_len}") unless @max_len > 0
       c = @config
       validate_tensor_shapes(c, tensors)
       @embed = tensors.bf16("model.embed_tokens.weight")
@@ -191,8 +193,16 @@ module AphroditeJax
     # is reused: it is valid until the next call.
     def forward(tokens : Array(Int32), start_pos : Int32) : Slice(Float32)
       c = @config
+      # Reject the complete request before activation allocation or cache writes.
+      raise ArgumentError.new("tokens: must not be empty") if tokens.empty?
+      raise ArgumentError.new("start_pos: must be non-negative, got #{start_pos}") if start_pos < 0
       n = tokens.size
-      raise ArgumentError.new("context length #{start_pos + n} exceeds #{@max_len}") if start_pos + n > @max_len
+      context_end = start_pos.to_i64 + n
+      raise ArgumentError.new("context length #{context_end} exceeds #{@max_len}") if context_end > @max_len
+      context_len = context_end.to_i32 # Bounded by the positive Int32 capacity.
+      tokens.each do |tok|
+        raise ArgumentError.new("token id #{tok} out of range") unless 0 <= tok < c.vocab
+      end
       d = c.hidden
       q_dim = c.heads * c.head_dim
       kv_dim = c.kv_heads * c.head_dim
@@ -203,7 +213,6 @@ module AphroditeJax
       buf = buffers(n)
       x = buf.x[0, n * d]
       tokens.each_with_index do |tok, t|
-        raise ArgumentError.new("token id #{tok} out of range") unless 0 <= tok < c.vocab
         row = @embed.to_unsafe + tok.to_i64 * d
         d.times { |i| x[t * d + i] = AphroditeJax.bf16_to_f32(row[i]) }
       end
@@ -243,9 +252,9 @@ module AphroditeJax
         end
 
         # Causal attention over the cache (positions 0..pos), heads in parallel.
-        Kernels.parallel_for(c.heads, n * (start_pos + n) >= 4096 ? 2 : Int32::MAX) do |h0, h1|
-          Kernels.scratch(start_pos + n) do |sp|
-            scores = Slice.new(sp, start_pos + n)
+        Kernels.parallel_for(c.heads, n.to_i64 * context_len >= 4096 ? 2 : Int32::MAX) do |h0, h1|
+          Kernels.scratch(context_len) do |sp|
+            scores = Slice.new(sp, context_len)
             n.times do |t|
               pos = start_pos + t
               (h0...h1).each do |hh|

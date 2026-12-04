@@ -76,15 +76,25 @@ finite after conversion to Float32. Defaults apply only to omitted fields,
 not explicit null, wrong types or invalid supplied values. Errors name the
 invalid field instead of deferring failure to arithmetic or unsafe kernels.
 
+The inference context capacity (`max_len`) must be positive. `forward` requires
+a nonempty token batch and a non-negative `start_pos`; its end position is
+checked without Int32 overflow and may equal the context capacity. Every token
+must be within the vocabulary. These checks run before activation allocation
+or cache/logit mutation. Callers still own the validity of the initialized
+prefix when reusing the KV cache; this is not a cache-session or resource-limit
+manager.
+
 Run the offline loader-contract tests without downloading weights:
 
 ```bash
+env -u QWEN3_MODEL_DIR crystal spec spec/integrations/platform/aphrodite_jax_input_contract_spec.cr
 env -u QWEN3_MODEL_DIR crystal spec spec/integrations/platform/aphrodite_jax_config_contract_spec.cr
 env -u QWEN3_MODEL_DIR crystal spec spec/integrations/platform/aphrodite_jax_model_contract_spec.cr
 ```
 
-These tests use the tiny local fixture and validate rejection/loader behavior,
-not real Qwen3 reference logits. The environment-conditional real-weight tests
+These tests use the tiny local fixture and validate rejection, loader behavior
+and valid incremental/batch equivalence, not real Qwen3 reference logits.
+The environment-conditional real-weight tests
 remain pending unless a genuine snapshot is provided through `QWEN3_MODEL_DIR`.
 
 ## Running it
