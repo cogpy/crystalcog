@@ -11,6 +11,7 @@ require "json"
 require "uuid"
 require "crypto/bcrypt/password"
 require "./jwt"
+require "../../production/hardening"
 require "../../cogutil/logger"
 
 module PaphosBackend
@@ -161,6 +162,11 @@ module PaphosBackend
     # How often an open event stream gets a comment line when nothing
     # happens. Writing is how the server notices a client that went away.
     property stream_keepalive : Time::Span = 15.seconds
+    # When a client stops sending, it has either gone or only closed its
+    # sending side. The stream writes at once and again after this long:
+    # a client that has gone refuses the second write, and one that is
+    # still reading keeps its stream.
+    property stream_probe : Time::Span = 500.milliseconds
     # Event streams being served now.
     getter active_streams = 0
     @stopped = false
@@ -178,10 +184,18 @@ module PaphosBackend
     @users = {} of Int64 => User
     @mutex = Mutex.new
     @server : HTTP::Server?
+    @request_guard : Production::RequestGuard
+    @secret : String
 
     def initialize(@host : String = "127.0.0.1", @requested_port : Int32 = 3000,
-                   @secret : String = ENV["SECRET_KEY_BASE"]? || Random::Secure.hex(32),
+                   secret : String? = nil,
                    @data_file : String? = nil)
+      @secret = secret || Production.secret_from_env("SECRET_KEY_BASE")
+      @request_guard = Production::RequestGuard.new(
+        max_body_bytes: ENV["PAPHOS_MAX_BODY_BYTES"]?.try(&.to_i64?) || 1_048_576_i64,
+        capacity: ENV["PAPHOS_RATE_CAPACITY"]?.try(&.to_f64?) || 300.0,
+        refill: ENV["PAPHOS_RATE_REFILL"]?.try(&.to_f64?) || 60.0
+      )
       @store = load_store
       load_journal
       @store.users.each do |u|
@@ -283,6 +297,15 @@ module PaphosBackend
 
     def handle(ctx : HTTP::Server::Context)
       ctx.response.content_type = "application/json"
+      if @request_guard.body_too_large?(
+           ctx.request.headers["Content-Length"]?,
+           ctx.request.headers["Transfer-Encoding"]?
+         )
+        raise ApiError.new(413, "Request too large", nil, "body exceeds #{@request_guard.max_body_bytes} bytes")
+      end
+      unless @request_guard.allow?("preauth:#{client_address(ctx)}")
+        raise ApiError.new(429, "Too many requests", nil, "retry in a moment")
+      end
       path = ctx.request.path
       unless path == API_PREFIX || path.starts_with?("#{API_PREFIX}/")
         raise ApiError.new(404, "Not found", nil, "No route for #{path}")
@@ -395,9 +418,24 @@ module PaphosBackend
       raise ApiError.new(401, "Not authenticated.", nil, "missing auth token") if token.nil? || token.empty?
       claims = PygmalionPlatform::JWT.decode(token, @secret)
       user_id = claims["user_id"]?.try(&.as_i64?)
-      @users[user_id]? || raise ApiError.new(401, "Not authenticated.", nil, "unknown user")
+      user = @users[user_id]? || raise ApiError.new(401, "Not authenticated.", nil, "unknown user")
+      unless @request_guard.allow?("user:#{user.id}")
+        raise ApiError.new(429, "Too many requests", nil, "retry in a moment")
+      end
+      user
     rescue ex : PygmalionPlatform::JWT::Error
       raise ApiError.new(401, "Not authenticated.", nil, ex.message)
+    end
+
+    private def client_address(ctx : HTTP::Server::Context) : String
+      case address = ctx.request.remote_address
+      when Socket::IPAddress
+        address.address
+      when nil
+        "unknown"
+      else
+        address.to_s
+      end
     end
 
     # ---------------------------------------------------------- characters
@@ -719,8 +757,8 @@ module PaphosBackend
       owner_id = user.id
 
       # The connection itself is taken over, so that it can be read as
-      # well as written: a client that hangs up is seen at once, not at
-      # the next write.
+      # well as written: a client that hangs up is seen within a probe,
+      # not at the next keep-alive.
       response.upgrade do |io|
         serve_stream(io, owner_id, after, types, waiter)
       end
@@ -729,16 +767,19 @@ module PaphosBackend
     private def serve_stream(io : IO, owner_id : Int64, after : Int64, types : Array(String)?,
                              waiter : Channel(Nil)) : Nil
       gone = false
-      # A client has nothing more to say, so the end of what it sends, or
-      # an error reading it, means it has left.
+      # A client has nothing more to say. An error reading means it has
+      # left; the end of what it sends means it has left or has closed
+      # only its sending side, which the next writes tell apart.
+      input_ended = false
       spawn do
         begin
           scratch = Bytes.new(64)
           while io.read(scratch) > 0
           end
+          input_ended = true
         rescue IO::Error
-        ensure
           gone = true
+        ensure
           select
           when waiter.send(nil)
           else
@@ -747,17 +788,25 @@ module PaphosBackend
       end
 
       last_write = Time.monotonic
+      # Writes since the client stopped sending.
+      probes = 0
       begin
         io << ": stream open\n\n"
         io.flush
         until @stopped || gone
           pending = events_for(owner_id, after, types, EVENT_LIMIT)
           if pending.empty?
-            quiet = @stream_keepalive - (Time.monotonic - last_write)
+            # A client that has gone answers the first write after it
+            # stopped sending by resetting the connection, and the second
+            # write fails. Two that go through mean it is still reading.
+            probing = input_ended && probes < 2
+            interval = probing ? (probes == 0 ? Time::Span.zero : @stream_probe) : @stream_keepalive
+            quiet = interval - (Time.monotonic - last_write)
             if quiet <= Time::Span.zero
               io << ": keep-alive\n\n"
               io.flush
               last_write = Time.monotonic
+              probes += 1 if input_ended
               next
             end
             # Sleeps until this user has a new event, the client leaves or
@@ -775,6 +824,7 @@ module PaphosBackend
           end
           io.flush
           last_write = Time.monotonic
+          probes += 1 if input_ended
         end
       rescue IO::Error
         # The client closed the connection.

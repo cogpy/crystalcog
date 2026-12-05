@@ -428,6 +428,43 @@ describe "Paphos event stream" do
     end
   end
 
+  it "keeps sending to a client that closed only its sending side" do
+    with_paphos_server do |server|
+      server.stream_keepalive = 300.milliseconds
+      server.stream_probe = 100.milliseconds
+      ada = client_for(server, "ada@example.com")
+      uri = URI.parse(server.url + "/events/stream")
+      socket = TCPSocket.new(uri.host.not_nil!, uri.port.not_nil!)
+      begin
+        socket.read_timeout = 10.seconds
+        socket << "GET " << uri.request_target << " HTTP/1.1\r\nHost: " << uri.host << "\r\n"
+        socket << "Authorization: Bearer " << ada.token << "\r\n\r\n"
+        socket.flush
+        # Nothing more to ask: the client says so, and goes on reading.
+        socket.close_write
+        until (line = socket.gets.not_nil!) == ": stream open"
+        end
+
+        # Past both probes, the stream is still there.
+        sleep 400.milliseconds
+        server.active_streams.should eq(1)
+        ada.publish_event("atom_updates", {"atom" => "cat"})
+        until (line = socket.gets.not_nil!).starts_with?("data:")
+        end
+        JSON.parse(line.lchop("data: "))["data"]["atom"].as_s.should eq("cat")
+      ensure
+        socket.close
+      end
+
+      # Gone altogether, it is let go at a keep-alive.
+      deadline = Time.monotonic + 5.seconds
+      while server.active_streams > 0 && Time.monotonic < deadline
+        sleep 20.milliseconds
+      end
+      server.active_streams.should eq(0)
+    end
+  end
+
   it "keeps a quiet stream open with keep-alive lines" do
     with_paphos_server do |server|
       server.stream_keepalive = 30.milliseconds

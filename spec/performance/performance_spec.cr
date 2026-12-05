@@ -617,6 +617,8 @@ describe "CrystalCog Performance Tests" do
       # monotonically. GC heap_size grows in large chunks and depends on free
       # space left by earlier specs, so its delta was usually 0 and sometimes
       # one whole heap expansion; it never measured the atoms built here.
+      # Collected live memory (heap_size - free_bytes) measures retained
+      # occupancy, not allocation volume, so it cannot replace this gate.
       rng = Random.new(42)
       GC.collect
       allocated_before = GC.stats.total_bytes
