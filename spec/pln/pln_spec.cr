@@ -73,7 +73,11 @@ describe PLN do
       # Truth value should be combined: 0.8 * 0.7 = 0.56
       tv = link.truth_value
       tv.strength.should be_close(0.56, 0.01)
-      tv.confidence.should be_close(0.648, 0.01) # 0.9 * 0.8 * 0.9
+      # Evidence weights 9 and 4, and the assumption that the part of dog
+      # outside mammal is no animal, weight 1, which decides 0.2 of it:
+      # 1/w = 0.7**2/9 + 0.8**2/4 + 0.2**2/1.
+      w = 1.0 / (0.49 / 9 + 0.64 / 4 + 0.04)
+      tv.confidence.should be_close(w / (1 + w), 1e-6)
     end
 
     it "returns nil when no chain found" do
@@ -131,7 +135,9 @@ describe PLN do
       inv_tv = link.truth_value
       inv_tv.strength.should be > 0.0
       inv_tv.strength.should be < 1.0
-      inv_tv.confidence.should be_close(0.72, 0.01) # 0.9 * 0.8
+      # The converse assumes P(dog) = P(animal), with the prior's weight.
+      w = 1.0 / (1.0 / 9 + 0.8 ** 2)
+      inv_tv.confidence.should be_close(w / (1 + w), 1e-6)
     end
   end
 
