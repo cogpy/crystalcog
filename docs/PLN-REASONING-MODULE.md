@@ -133,12 +133,34 @@ Enhanced meta-cognitive reflection using PLN reasoning.
 | Inversion (A→B ⊢ B→A) | `s_ab*s_a/s_b` (Bayes) |
 | Abduction (A→B, C→B ⊢ A→C) | invert C→B, then deduce through B |
 | Induction (A→B, A→C ⊢ B→C) | invert A→B, then deduce through A |
-| Modus ponens (A→B, A ⊢ B) | `s_ab*s_a + 0.2*(1 - s_a)` |
+| Modus ponens (A→B, A ⊢ B) | `s_ab*s_a + P(B|not A)*(1 - s_a)` |
 
 - A node has a term probability when its truth value has confidence above zero; its strength is then read as P(node).
 - When a node involved has none, deduction uses `s_ab*s_bc`, inversion keeps the strength, and abduction and induction use the odds that the two premises agree.
+- Modus ponens reads P(B|not A) from a link of the same type from `(NotLink A)` to `B` when the AtomSpace has one, and otherwise takes 0.2.
 - `Formulas.consistent?(s_a, s_b, s_ab)` tells whether a conditional probability is possible for the given term probabilities.
 - Induction is available as a formula; the stock engine has no induction rule.
+
+### Confidence is evidence
+
+A confidence is read as evidence. PLN's `c = n/(n + k)` counts `n` observations against a prior worth `k`; `PLN::Evidence` works with the weight `w = c/(1 - c) = n/k`, the evidence in units of the prior, so `k` never has to be chosen.
+
+- **Revision adds weights.** Two independent estimates of one thing give `w = w1 + w2`, and the strength is their mean weighted by `w1` and `w2`. Two estimates at confidence 0.5 give 2/3. A certain estimate (confidence 1) outweighs every uncertain one; two certain ones are averaged.
+- **A rule's conclusion gets the weight its inputs give it.** For a conclusion `f(x_1, ..., x_m)` from inputs of weights `w_i`, `1/w = sum (df/dx_i)^2 / w_i`. Each input's uncertainty, taken as `1/w_i`, reaches the conclusion as far as the conclusion leans on that input. One input passed through unchanged keeps its weight. Inputs a product needs in full add like resistors in series. An input the conclusion barely depends on barely counts. The rates are taken by central differences on the strength formula itself; where the formula is held at 0 or 1 on one side, the side that still moves gives the rate.
+- **What a formula reads is an input.** That means its premise links, and also the term probabilities it uses, each with its own weight.
+- **An assumption is an input of weight 1**, the prior's own: as likely right as wrong. These are the assumptions:
+  - Deduction without term probabilities assumes that the part of A outside B reaches no C. That assumption decides `1 - s_ab` of the answer: when every A is a B, the chain needs no assumption at all.
+  - Inversion without term probabilities assumes `P(A) = P(B)`.
+  - Abduction and induction without term probabilities assume even prior odds. The odds matter as much as `s*(1 - s)` of the answer, so a decisive agreement hardly rests on them.
+  - Modus ponens without a `(NotLink A)` link takes `P(B|not A) = 0.2`.
+  - The evaluation rule takes one application of a predicate to be like the predicate's other applications. That conclusion is never surer than 0.5.
+- **No conclusion holds more evidence than its inputs bring together** (`w <= sum w_i`).
+
+Two premises at confidence 0.9 (weight 9), chained with `s_ab = 1`, give weight 4.5, confidence 0.82. The same chain with `s_ab = 0.8` and no term probabilities also carries the assumption about the fifth of A outside B. `JointProbability`, the conditional and higher-order rules, and revision all use the same rule.
+
+### How far one iteration goes
+
+`PLNEngine#conclusions_per_premise` (default 1) is how many new conclusions one premise may yield to one rule in an iteration. With the default, an iteration's work stays near the size of the graph, and a premise's further conclusions come in later iterations. With `nil`, one pass draws all of them, so iteration `n` holds every conclusion `n` steps deep. On a dense graph that is most of the closure within two or three iterations: a random graph of 300 nodes and 600 links reaches 87,000 links. The stock context and the direct scan used with custom rules reach the same graph either way.
 
 ### Evidence is counted once
 
@@ -146,7 +168,7 @@ A conclusion can often be derived in more than one way. The engine combines a de
 
 - The first derivation creates the conclusion with the formula's strength and confidence.
 - Every link rests on a set of asserted links: an asserted link on itself, a derived link on everything its premises rest on.
-- A derivation of a conclusion that exists already is revised into it with `PLN.revise_truth_values`, which weighs each strength by its confidence and raises the confidence, when its premises rest on none of the asserted links the conclusion rests on. The conclusion then rests on those as well.
+- A derivation of a conclusion that exists already is revised into it with `PLN.revise_truth_values`, which adds the evidence of the two, when its premises rest on none of the asserted links the conclusion rests on. The conclusion then rests on those as well.
 - A derivation that shares any asserted link with the conclusion adds nothing. That covers the same premises met again, a second chain that reuses part of the first, and a conclusion coming back to itself: `A→B` inverted to `B→A` and inverted back is not new evidence for `A→B`, and nor is the longer way round, where `A→B` and `B→C` give `A→C`, then `C→A`, then `C→B`, whose inverse is `B→C` again.
 - The same pair of premises is never tried a second time, so running more iterations does not inflate confidence.
 
