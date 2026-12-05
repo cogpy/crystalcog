@@ -86,4 +86,5 @@ jobs:
           python3 scripts/e2e/test_nightly_required_steps.py
           python3 scripts/e2e/test_crystal_version_pins.py --self-test
           python3 scripts/e2e/test_crystal_version_pins.py
+          python3 scripts/validation/test_isolated_specs.py
           bash scripts/e2e/test_e2e_harness.sh
