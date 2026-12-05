@@ -209,9 +209,10 @@ node.start
 node.join_cluster(seed_host, seed_port)
 ```
 
-- The file keeps the member's id, its term, the vote it gave in that term, and its log. A change is on disk before the member answers for it, so a member cannot vote twice in one term by restarting, and an entry it said it held is still there.
+- The file keeps the member's id, its term, the vote it gave in that term, its log, and how far the log is committed. A change is on disk before the member answers for it, so a member cannot vote twice in one term by restarting, and an entry it said it held is still there.
 - The file is a journal of JSON lines. It is written afresh in its shortest form each time it is read, and a last line torn by a crash is passed over.
-- Which entries are committed is not kept. The member learns it again from the leader and applies its log from the first entry after its snapshot, so `on_commit` handlers see those commands again after a restart: register them before `start`, and let them rebuild what they build.
+- A committed entry stays committed, so the member applies what it knew to be committed at `start`, from the first entry after its snapshot, without waiting to hear from a leader. `on_commit` handlers see those commands again after a restart: register them before `start`, and let them rebuild what they build. The rest it learns from the leader as before.
+- The committed index is noted without waiting for the disk. A note lost in a crash only means the member knows less to be committed when it comes back, and learns the rest from the leader. A note never counts for more entries than the log holds.
 - Membership is not kept either: the member joins again through a seed, under its old id. The leader then hands it only what it missed.
 - Without a state path a member keeps all this in memory and is a new member each time.
 

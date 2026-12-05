@@ -263,6 +263,9 @@ Two minor test failures in distributed storage edge cases:
 | Lossless JPEG (2 to 16 bits, all predictors, point transform) and 12-bit sequential JPEG | `src/vision/jpeg.cr`, [VISION.md](VISION.md) |
 | Query negated relations in paths (`!a`, `!(a\|^b)`) | `src/opencog/query_language.cr`, [QUERY_LANGUAGE_SUMMARY.md](QUERY_LANGUAGE_SUMMARY.md) |
 | Cluster snapshots that cut the log short and bring lagging members up to date | `compact`, `on_restore` in `src/atomspace/distributed_cluster.cr`, [DISTRIBUTED_ATOMSPACE_CLUSTERING.md](DISTRIBUTED_ATOMSPACE_CLUSTERING.md) |
+| Arithmetic-coded JPEG, sequential and progressive, with DAC conditioning | `src/vision/jpeg.cr`, [VISION.md](VISION.md) |
+| Cluster members that keep how far their log is committed and apply it at start | `state_path` in `src/atomspace/distributed_cluster.cr`, [DISTRIBUTED_ATOMSPACE_CLUSTERING.md](DISTRIBUTED_ATOMSPACE_CLUSTERING.md) |
+| Paphos streams that keep a client that closed only its sending side | `stream_probe` in `src/integrations/platform/paphos_server.cr`, [PYGMALION_PLATFORM.md](PYGMALION_PLATFORM.md) |
 
 ### Still simplified
 
@@ -272,9 +275,9 @@ Two minor test failures in distributed storage edge cases:
 | URE rules | Going forward the conjunction rule joins only two facts with an argument in common, and conjoins evaluations alone. The proof search is depth-first with a depth limit and a budget, not a best-first search over the inference tree. An antecedent that is written in an implication counts as a fact, because being in the AtomSpace is all a fact is. |
 | Query language | Clauses are inheritance and subject-predicate-object triples. No path over a variable predicate (SPARQL has none either). A FILTER or BIND sees only what its own block matches. A computed value is a node beside the AtomSpace, not an atom in it. |
 | Pattern mining | Conjunctions join frequent single patterns on shared variables, two clauses by default. A variable is weighed evenly against the atoms that fill its place, whether an atom fills it once or a hundred times. |
-| Vision | Object detection expects flat-coloured shapes. Arithmetic-coded, hierarchical and 12-bit progressive JPEGs are refused. Samples of more than 8 bits are brought to 8. CMYK is converted without a colour profile. |
-| Paphos events | The last 1,000 of each user are kept. A stream takes over its connection, so a client that closes only its sending side is taken to have left. |
-| Distributed cluster | Members join and leave outside the log. A snapshot travels as one message. Which entries are committed is not kept: a member that restarts applies its log again from its snapshot. `add_atom` still spreads by broadcast with conflict resolution at each node; only `add_atom_in_order` goes through the log. |
+| Vision | Object detection expects flat-coloured shapes. Hierarchical JPEGs, arithmetic-coded lossless and 12-bit ones, and 12-bit progressive ones are refused. Samples of more than 8 bits are brought to 8. CMYK is converted without a colour profile. |
+| Paphos events | The last 1,000 of each user are kept. A client that stops sending is told from one that has gone by two writes half a second apart; on a link slower than that, a client that has gone is kept until the next keep-alive. |
+| Distributed cluster | Members join and leave outside the log. A snapshot travels as one message. A member that restarts applies its committed log again from its snapshot, since the application's state is the application's to keep. `add_atom` still spreads by broadcast with conflict resolution at each node; only `add_atom_in_order` goes through the log. |
 
 ---
 
