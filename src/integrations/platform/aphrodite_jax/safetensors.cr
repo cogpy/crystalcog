@@ -84,22 +84,31 @@ module AphroditeJax
 
   # A model may be split across shards (model-00001-of-0000N.safetensors).
   class TensorSet
-    @files : Array(Safetensors)
+    @owners : Hash(String, Safetensors)
 
     def initialize(dir : String)
       # Dir.children rather than Dir.glob: glob patterns break on Windows
       # backslash paths.
       paths = Dir.children(dir).select(&.ends_with?(".safetensors")).sort.map { |f| File.join(dir, f) }
       raise ArgumentError.new("no .safetensors files in #{dir}") if paths.empty?
-      @files = paths.map { |p| Safetensors.new(p) }
+      @owners = {} of String => Safetensors
+      paths.each do |path|
+        file = Safetensors.new(path)
+        file.entries.each_key do |name|
+          if previous = @owners[name]?
+            raise ArgumentError.new("#{name}: duplicate tensor in #{previous.path} and #{file.path}")
+          end
+          @owners[name] = file
+        end
+      end
     end
 
     def has?(name : String) : Bool
-      @files.any?(&.has?(name))
+      @owners.has_key?(name)
     end
 
     def file(name : String) : Safetensors
-      @files.find(&.has?(name)) || raise KeyError.new("tensor #{name} not found")
+      @owners[name]? || raise KeyError.new("tensor #{name} not found")
     end
 
     def bf16(name : String) : Slice(UInt16)

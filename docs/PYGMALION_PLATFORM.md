@@ -59,6 +59,53 @@ Measured on 4 CPU cores with Qwen3-0.6B:
 
 The logits match an independent NumPy implementation of Qwen3 (top-5 token ids identical, values equal to 3 decimals). Run that check with `QWEN3_MODEL_DIR=<snapshot> crystal spec spec/integrations/platform/aphrodite_jax_spec.cr`.
 
+Model construction checks every required weight tensor's exact rank and shape
+against `config.json` before reading payloads or allocating inference caches.
+The error names the tensor and expected/actual shape; matching byte counts do
+not make a transposed or wrongly ranked tensor valid. An untied model requires
+`lm_head.weight`; only `tie_word_embeddings: true` permits a missing head to
+reuse the input embeddings. A supplied head is shape-checked in either mode.
+
+For sharded snapshots, every tensor name must belong to exactly one discovered
+`.safetensors` file. Duplicate names are rejected from header metadata before
+payload reads, even when both copies have the same shape and values; the error
+names the tensor and both files instead of silently choosing by filename.
+Unique tensors may still be split across arbitrarily named shard files. This
+does not add support for an index JSON file or validate duplicate JSON keys
+within one shard.
+
+Configuration is checked before opening tensor files: dimensions must be
+positive Int32 integers, query heads must be divisible by KV heads, and
+`head_dim` must be even for rotate-half RoPE. An omitted `head_dim` is inferred
+only when hidden size is divisible by query heads. An explicit width may still
+make `num_attention_heads * head_dim` differ from hidden size. `rope_theta` and
+`rms_norm_eps` must be positive finite numbers; epsilon must stay positive and
+finite after conversion to Float32. Defaults apply only to omitted fields,
+not explicit null, wrong types or invalid supplied values. Errors name the
+invalid field instead of deferring failure to arithmetic or unsafe kernels.
+
+The inference context capacity (`max_len`) must be positive. `forward` requires
+a nonempty token batch and a non-negative `start_pos`; its end position is
+checked without Int32 overflow and may equal the context capacity. Every token
+must be within the vocabulary. These checks run before activation allocation
+or cache/logit mutation. Callers still own the validity of the initialized
+prefix when reusing the KV cache; this is not a cache-session or resource-limit
+manager.
+
+Run the offline loader-contract tests without downloading weights:
+
+```bash
+env -u QWEN3_MODEL_DIR crystal spec spec/integrations/platform/aphrodite_jax_shard_contract_spec.cr
+env -u QWEN3_MODEL_DIR crystal spec spec/integrations/platform/aphrodite_jax_input_contract_spec.cr
+env -u QWEN3_MODEL_DIR crystal spec spec/integrations/platform/aphrodite_jax_config_contract_spec.cr
+env -u QWEN3_MODEL_DIR crystal spec spec/integrations/platform/aphrodite_jax_model_contract_spec.cr
+```
+
+These tests use the tiny local fixture and validate rejection, loader behavior
+and valid incremental/batch equivalence, not real Qwen3 reference logits.
+The environment-conditional real-weight tests
+remain pending unless a genuine snapshot is provided through `QWEN3_MODEL_DIR`.
+
 ## Running it
 
 ```bash
