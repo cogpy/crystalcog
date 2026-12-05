@@ -12,6 +12,7 @@ require "../cogutil/cogutil"
 require "socket"
 require "json"
 require "uuid"
+require "base64"
 
 module AtomSpace
   # Events emitted by the distributed cluster
@@ -32,8 +33,8 @@ module AtomSpace
   # One entry of a cluster's replicated log: the term of the leader that
   # took it in, what kind of entry it is, and what it carries. A "command"
   # is something a member proposed, an "atom" an atom to be placed in
-  # every member's AtomSpace, and a "term" entry is the one a new leader
-  # opens its term with.
+  # every member's AtomSpace, a "term" entry is the one a new leader
+  # opens its term with, and a "config" entry names the members that vote.
   record ClusterLogEntry, term : UInt64, kind : String, data : JSON::Any do
     def to_h : Hash(String, JSON::Any)
       {"term" => JSON::Any.new(term.to_i64), "kind" => JSON::Any.new(kind), "data" => data}
@@ -259,6 +260,17 @@ module AtomSpace
     getter snapshot_index : UInt64 = 0_u64
     @snapshot_term : UInt64 = 0_u64
     @snapshot_data : JSON::Any = JSON::Any.new(nil)
+    # The members that voted as of the snapshot's last entry, as a "config"
+    # entry names them; nil when no change of members had been made.
+    @snapshot_config : JSON::Any = JSON::Any.new(nil)
+    # The latest "config" entry this member holds, in the log or in the
+    # snapshot: its number and the members it names. Worked out again
+    # when the log loses entries or takes a snapshot.
+    @membership : {UInt64, Array(JSON::Any)}? = nil
+    @membership_stale = true
+    # The snapshot being received in chunks: which snapshot it is and the
+    # bytes so far.
+    @incoming_snapshot : {String, IO::Memory}? = nil
     # Every atom placed through the log, by content: what it was last
     # placed as. A snapshot carries these, so that a member brought up to
     # date from one has them too.
@@ -275,6 +287,9 @@ module AtomSpace
     @replicating = false
     # How long the leader waits for one member to answer for the log.
     property replication_timeout : Time::Span = 1.second
+    # A snapshot is handed over in pieces of at most this many bytes, one
+    # message each, so that no single message grows with the state.
+    property snapshot_chunk_size : Int32 = 1 << 20
     # Where this member keeps what it must not forget: who it is, its
     # term, its vote and its log. nil keeps them in memory alone.
     getter state_path : String?
@@ -297,6 +312,7 @@ module AtomSpace
         @snapshot_index = snapshot.index
         @snapshot_term = snapshot.term
         @snapshot_data = snapshot.data
+        @snapshot_config = snapshot.config
         snapshot.atoms.each { |data| @placed[atom_key(data)] = data }
         # What a snapshot covers was committed.
         @commit_index = @last_applied = @snapshot_index
@@ -339,6 +355,7 @@ module AtomSpace
       # it that were known to be committed are applied on it.
       restore_snapshot unless @restored
       apply_committed
+      membership.try { |found| learn_members(found[1]) }
       @running = true
       @local_node.status = NodeStatus::Active
       @vector_clock[@node_id] = 0_u64
@@ -482,6 +499,7 @@ module AtomSpace
         "leader_id"                  => JSON::Any.new(@leader_id),
         "log_size"                   => JSON::Any.new(last_index.to_i64),
         "snapshot_index"             => JSON::Any.new(@snapshot_index.to_i64),
+        "voters"                     => voters.try { |ids| JSON::Any.new(ids.map { |id| JSON::Any.new(id) }) } || JSON::Any.new(nil),
         "commit_index"               => JSON::Any.new(@commit_index.to_i64),
         "last_applied"               => JSON::Any.new(@last_applied.to_i64),
       }
@@ -1069,7 +1087,7 @@ module AtomSpace
     # leads and has told the others. A node that is not running, or that
     # loses, returns false.
     def start_election : Bool
-      return false unless @running
+      return false unless @running && voter?(@node_id)
 
       @term += 1
       term = @term
@@ -1078,9 +1096,9 @@ module AtomSpace
       persist_term
       follow(nil)
 
-      members = @cluster_nodes.values
-      others = members.reject { |node| node.id == @node_id }
-      needed = members.size // 2 + 1
+      electorate = voting_ids
+      others = electorate.reject(@node_id).compact_map { |id| @cluster_nodes[id]? }
+      needed = electorate.size // 2 + 1
       votes = 1
       answers = Channel(Bool).new(Math.max(others.size, 1))
       others.each { |node| spawn request_vote(node, term, answers) }
@@ -1096,7 +1114,7 @@ module AtomSpace
         @role = ClusterRole::Leader
         follow(@node_id)
         announce_leadership
-        CogUtil::Logger.info("Node #{@node_id} leads cluster #{@cluster_id} in term #{term} with #{votes} of #{members.size} votes")
+        CogUtil::Logger.info("Node #{@node_id} leads cluster #{@cluster_id} in term #{term} with #{votes} of #{electorate.size} votes")
         open_term
         # Opening the term talks to the members; a higher term may have
         # turned up meanwhile.
@@ -1144,6 +1162,13 @@ module AtomSpace
     private def handle_vote_request(message : JSON::Any, client : TCPSocket?)
       term = message["term"].as_i64.to_u64
       candidate = message["candidate_id"].as_s
+      # A node that does not vote cannot lead, and its term is not one to
+      # follow: a member that was taken out and has not heard so must not
+      # unseat the leader by standing.
+      unless voter?(candidate)
+        client.try(&.puts({"term" => @term.to_i64, "granted" => false}.to_json))
+        return
+      end
       give_way(term) if term > @term
 
       their_last = message["last_log_term"]?.try(&.as_i64.to_u64) || 0_u64
@@ -1213,7 +1238,7 @@ module AtomSpace
         elsif Time.monotonic - @last_leader_contact >= patience
           @last_leader_contact = Time.monotonic
           patience = timeout * (1.0 + rand)
-          start_election
+          start_election if voter?(@node_id)
         end
       end
     end
@@ -1256,6 +1281,9 @@ module AtomSpace
       data = state.is_a?(JSON::Any) ? state : JSON.parse(state.to_json)
       through = @last_applied
       @snapshot_term = term_at(through) || @snapshot_term
+      covered = @log.first((through - @snapshot_index).to_i)
+      covered.rindex { |entry| entry.kind == "config" }.try { |i| @snapshot_config = covered[i].data }
+      @membership_stale = true
       @log = @log[(through - @snapshot_index).to_i..]
       @snapshot_index = through
       @snapshot_data = data
@@ -1335,6 +1363,8 @@ module AtomSpace
       @log << entry
       persist([{"entry" => entry.to_h}.to_json])
       index = last_index
+      # A change of members counts from the moment it is in the log.
+      @membership_stale = true if kind == "config"
       settle_log
       @term == term && @commit_index >= index ? index : nil
     end
@@ -1438,11 +1468,11 @@ module AtomSpace
     # the members hold is committed, and with it all before it.
     private def advance_commit : Nil
       return unless leader?
-      needed = @cluster_nodes.size // 2 + 1
-      others = other_members
+      electorate = voting_ids
+      needed = electorate.size // 2 + 1
       at = last_index
       while at > @commit_index && at > @snapshot_index && term_at(at) == @term
-        holders = 1 + others.count { |node| (@match_index[node.id]? || 0_u64) >= at }
+        holders = electorate.count { |id| id == @node_id || (@match_index[id]? || 0_u64) >= at }
         if holders >= needed
           @commit_index = at
           apply_committed
@@ -1472,6 +1502,14 @@ module AtomSpace
             end
           when "atom"
             place(entry.data)
+          when "config"
+            # A leader that was taken out leads until the change is
+            # committed, and then makes way for one of those who vote.
+            if leader? && !voter?(@node_id)
+              @role = ClusterRole::Follower
+              follow(nil)
+              CogUtil::Logger.info("Node #{@node_id} no longer votes and stops leading cluster #{@cluster_id}")
+            end
           end
         end
         keep_commit
@@ -1535,9 +1573,14 @@ module AtomSpace
           end
           @log.pop((last_index - (index - 1)).to_i)
           changes << {"truncate" => (index - 1).to_i64}.to_json
+          @membership_stale = true
         end
         @log << entry
         changes << {"entry" => entry.to_h}.to_json
+        if entry.kind == "config"
+          @membership_stale = true
+          entry.data.as_a?.try { |records| learn_members(records) }
+        end
       end
       persist(changes)
 
@@ -1571,26 +1614,50 @@ module AtomSpace
       @log[index - @snapshot_index - 1].term
     end
 
-    # As leader: hand a member the snapshot. True when it took it.
+    # As leader: hand a member the snapshot, a chunk at a time. Each
+    # chunk says where in the whole it starts; a member that has another
+    # amount says so, and the leader goes on from there. True when the
+    # member took the whole.
     private def send_snapshot(node : ClusterNodeInfo, term : UInt64) : Bool
-      message = {
-        "type"       => "log_snapshot",
-        "term"       => term.to_i64,
-        "leader_id"  => @node_id,
-        "last_index" => @snapshot_index.to_i64,
-        "last_term"  => @snapshot_term.to_i64,
-        "data"       => @snapshot_data,
-        "atoms"      => @placed.values,
-      }
-      answer = request(node, message, @replication_timeout * 4) || return false
-      theirs = answer["term"].as_i64.to_u64
-      if theirs > @term
-        give_way(theirs)
-        return false
+      through = @snapshot_index
+      whole = {"data" => @snapshot_data, "atoms" => @placed.values, "config" => @snapshot_config}.to_json.to_slice
+      chunk = Math.max(@snapshot_chunk_size, 1)
+      offset = 0
+      tries = 0
+      loop do
+        return false unless @running && leader? && @term == term && @snapshot_index == through
+        piece = whole[offset, Math.min(chunk, whole.size - offset)]
+        done = offset + piece.size >= whole.size
+        message = {
+          "type"       => "log_snapshot",
+          "term"       => term.to_i64,
+          "leader_id"  => @node_id,
+          "last_index" => through.to_i64,
+          "last_term"  => @snapshot_term.to_i64,
+          "offset"     => offset.to_i64,
+          "chunk"      => Base64.strict_encode(piece),
+          "done"       => done,
+        }
+        answer = request(node, message, @replication_timeout * 4) || return false
+        theirs = answer["term"].as_i64.to_u64
+        if theirs > @term
+          give_way(theirs)
+          return false
+        end
+        return false unless leader? && @term == term
+        unless answer["success"].as_bool
+          # The member holds another part: start again where it is.
+          held = answer["offset"]?.try(&.as_i64?) || return false
+          tries += 1
+          return false if tries > 3 || held > whole.size
+          offset = held.to_i
+          next
+        end
+        offset += piece.size
+        break if done
       end
-      return false unless leader? && @term == term && answer["success"].as_bool
-      @match_index[node.id] = Math.max(@match_index[node.id]? || 0_u64, @snapshot_index)
-      @next_index[node.id] = @snapshot_index + 1
+      @match_index[node.id] = Math.max(@match_index[node.id]? || 0_u64, through)
+      @next_index[node.id] = through + 1
       true
     end
 
@@ -1609,6 +1676,29 @@ module AtomSpace
       follow(message["leader_id"].as_s)
 
       through = message["last_index"].as_i64.to_u64
+      if chunk = message["chunk"]?
+        # One piece of a snapshot sent in chunks. Pieces are taken in
+        # order; any other is answered with how much is held.
+        which = "#{term}:#{through}:#{message["last_term"].as_i64}"
+        offset = message["offset"].as_i64
+        held = @incoming_snapshot.try { |key, bytes| key == which ? bytes.size.to_i64 : nil }
+        if offset == 0
+          @incoming_snapshot = {which, IO::Memory.new}
+        elsif held != offset
+          client.try(&.puts({"term" => @term.to_i64, "success" => false, "offset" => held || 0_i64}.to_json))
+          return
+        end
+        buffer = @incoming_snapshot.not_nil![1]
+        buffer.write(Base64.decode(chunk.as_s))
+        unless message["done"]?.try(&.as_bool?)
+          client.try(&.puts({"term" => @term.to_i64, "success" => true, "offset" => buffer.size.to_i64}.to_json))
+          return
+        end
+        @incoming_snapshot = nil
+        whole = JSON.parse(String.new(buffer.to_slice))
+      else
+        whole = message
+      end
       if through > @snapshot_index
         through_term = message["last_term"].as_i64.to_u64
         @log = if term_at(through) == through_term
@@ -1618,12 +1708,15 @@ module AtomSpace
                end
         @snapshot_index = through
         @snapshot_term = through_term
-        @snapshot_data = message["data"]
+        @snapshot_data = whole["data"]
+        @snapshot_config = whole["config"]? || JSON::Any.new(nil)
+        @membership_stale = true
+        @snapshot_config.as_a?.try { |records| learn_members(records) }
         @commit_index = Math.max(@commit_index, through)
         if @last_applied < through
           # The state is rebuilt from the snapshot.
           @placed.clear
-          message["atoms"].as_a.each { |data| place(data) }
+          whole["atoms"].as_a.each { |data| place(data) }
           @last_applied = through
           announce_restore
         end
@@ -1668,17 +1761,125 @@ module AtomSpace
     # A member passes on what was proposed to it.
     private def handle_log_propose(message : JSON::Any, client : TCPSocket?)
       kind = message["kind"].as_s
-      index = (kind == "command" || kind == "atom") ? take_in(kind, message["data"]) : nil
+      data = message["data"]
+      index = case kind
+              when "command", "atom"
+                take_in(kind, data)
+              when "member"
+                change_members(data["change"].as_s, data["node_id"].as_s)
+              end
       client.try(&.puts({"index" => index.try(&.to_i64)}.to_json))
     rescue ex
       CogUtil::Logger.debug("Proposal not answered: #{ex.message}")
+    end
+
+    # ----------------------------------------------------------- members
+
+    # The members that vote, as the latest "config" entry this member
+    # holds names them, committed or not; nil while no change of members
+    # has been made, and every member known counts.
+    def voters : Array(String)?
+      membership.try { |found| found[1].map { |record| record["id"].as_s } }
+    end
+
+    # Make a known node one of the members that vote. The leader first
+    # brings it up to date, so that it does not hold up the next commit,
+    # then puts the change in the log; any other member passes the request
+    # to the leader. One change is made at a time: a change while another
+    # is not yet committed, or before the leader has committed an entry of
+    # its own term, is refused. Returns the change's entry number once it
+    # is committed, nil when it was refused or not committed in time, or
+    # when the node already votes.
+    def add_member(node_id : String) : UInt64?
+      change_members("add", node_id)
+    end
+
+    # Take a member out of those that vote, one at a time as `add_member`
+    # does. A member taken out stays known and is still handed the log,
+    # but no longer counts towards a majority and does not stand; a leader
+    # taken out steps down once the change is committed. The last member
+    # that votes cannot be taken out.
+    def remove_member(node_id : String) : UInt64?
+      change_members("remove", node_id)
+    end
+
+    private def change_members(change : String, node_id : String) : UInt64?
+      return nil unless @running
+      unless leader?
+        target = leader || return nil
+        answer = request(target, {"type" => "log_propose", "kind" => "member",
+                                  "data" => {"change" => change, "node_id" => node_id}}, @replication_timeout * 8) || return nil
+        return answer["index"]?.try(&.as_i64?).try(&.to_u64)
+      end
+      # The leader's own term must have a committed entry, so that no
+      # change an earlier leader made and did not commit is still about.
+      return nil unless term_at(@commit_index) == @term
+      current = membership
+      return nil if current && current[0] > @commit_index
+      # The first change starts from the members this leader knows, the
+      # node to be added left out; from then on the log alone says who
+      # votes.
+      records = current.try(&.[1]) || begin
+        known = @cluster_nodes.values
+        known = known.reject(&.id.==(node_id)) if change == "add"
+        known.map { |node| member_record(node) }
+      end
+      ids = records.map { |record| record["id"].as_s }
+      case change
+      when "add"
+        return nil if ids.includes?(node_id)
+        node = @cluster_nodes[node_id]? || return nil
+        return nil unless node_id == @node_id || sync([node]).size == 1
+        records += [member_record(node)]
+      when "remove"
+        return nil unless ids.includes?(node_id) && ids.size > 1
+        records = records.reject { |record| record["id"].as_s == node_id }
+      else
+        return nil
+      end
+      take_in("config", JSON::Any.new(records))
+    end
+
+    private def member_record(node : ClusterNodeInfo) : JSON::Any
+      JSON::Any.new({"id" => JSON::Any.new(node.id), "host" => JSON::Any.new(node.host),
+                     "port" => JSON::Any.new(node.port.to_i64)})
+    end
+
+    # The latest "config" entry held: in the log, else in the snapshot.
+    private def membership : {UInt64, Array(JSON::Any)}?
+      if @membership_stale
+        found = nil
+        if i = @log.rindex { |entry| entry.kind == "config" }
+          found = {@snapshot_index + i + 1, @log[i].data.as_a}
+        elsif records = @snapshot_config.as_a?
+          found = {@snapshot_index, records}
+        end
+        @membership = found
+        @membership_stale = false
+      end
+      @membership
+    end
+
+    # Who counts towards a majority: those named, or every member known.
+    private def voting_ids : Array(String)
+      voters || @cluster_nodes.keys
+    end
+
+    private def voter?(id : String) : Bool
+      voters.try(&.includes?(id)) != false
+    end
+
+    # A member named in a change of members can be reached.
+    private def learn_members(records : Array(JSON::Any)) : Nil
+      records.each { |record| learn_node(record, first_hand: true) }
     end
 
     # --------------------------------------------------------- kept state
 
     # A snapshot as kept: the last entry it covers, that entry's term,
     # the application's state and the atoms placed through the log.
-    record KeptSnapshot, index : UInt64, term : UInt64, data : JSON::Any, atoms : Array(JSON::Any)
+    record KeptSnapshot, index : UInt64, term : UInt64, data : JSON::Any, atoms : Array(JSON::Any),
+      config : JSON::Any = JSON::Any.new(nil)
 
     # What a state file holds.
     record KeptState, node_id : String?, term : UInt64, voted_for : String?,
@@ -1709,7 +1910,7 @@ module AtomSpace
           voted_for = record["voted_for"]?.try(&.as_s?)
         elsif kept = record["snapshot"]?
           snapshot = KeptSnapshot.new(kept["index"].as_i64.to_u64, kept["term"].as_i64.to_u64,
-            kept["data"], kept["atoms"].as_a)
+            kept["data"], kept["atoms"].as_a, kept["config"]? || JSON::Any.new(nil))
           log.clear
         elsif kept = record["entry"]?
           log << ClusterLogEntry.from(kept)
@@ -1737,7 +1938,8 @@ module AtomSpace
         file.puts({"term" => @term.to_i64, "voted_for" => @voted_for}.to_json)
         if @snapshot_index > 0
           file.puts({"snapshot" => {"index" => @snapshot_index.to_i64, "term" => @snapshot_term.to_i64,
-                                    "data" => @snapshot_data, "atoms" => @placed.values}}.to_json)
+                                    "data" => @snapshot_data, "atoms" => @placed.values,
+                                    "config" => @snapshot_config}}.to_json)
         end
         @log.each { |entry| file.puts({"entry" => entry.to_h}.to_json) }
         file.puts({"commit" => @commit_index.to_i64}.to_json) if @commit_index > @snapshot_index

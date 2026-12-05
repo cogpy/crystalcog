@@ -266,6 +266,8 @@ Two minor test failures in distributed storage edge cases:
 | Arithmetic-coded JPEG, sequential and progressive, with DAC conditioning | `src/vision/jpeg.cr`, [VISION.md](VISION.md) |
 | Cluster members that keep how far their log is committed and apply it at start | `state_path` in `src/atomspace/distributed_cluster.cr`, [DISTRIBUTED_ATOMSPACE_CLUSTERING.md](DISTRIBUTED_ATOMSPACE_CLUSTERING.md) |
 | Paphos streams that keep a client that closed only its sending side | `stream_probe` in `src/integrations/platform/paphos_server.cr`, [PYGMALION_PLATFORM.md](PYGMALION_PLATFORM.md) |
+| Cluster members that vote changed through the log, one at a time | `add_member`, `remove_member`, `voters` in `src/atomspace/distributed_cluster.cr`, [DISTRIBUTED_ATOMSPACE_CLUSTERING.md](DISTRIBUTED_ATOMSPACE_CLUSTERING.md) |
+| Cluster snapshots handed over in chunks | `snapshot_chunk_size` in `src/atomspace/distributed_cluster.cr`, [DISTRIBUTED_ATOMSPACE_CLUSTERING.md](DISTRIBUTED_ATOMSPACE_CLUSTERING.md) |
 
 ### Still simplified
 
@@ -277,7 +279,7 @@ Two minor test failures in distributed storage edge cases:
 | Pattern mining | Conjunctions join frequent single patterns on shared variables, two clauses by default. A variable is weighed evenly against the atoms that fill its place, whether an atom fills it once or a hundred times. |
 | Vision | Object detection expects flat-coloured shapes. Hierarchical JPEGs, arithmetic-coded lossless and 12-bit ones, and 12-bit progressive ones are refused. Samples of more than 8 bits are brought to 8. CMYK is converted without a colour profile. |
 | Paphos events | The last 1,000 of each user are kept. A client that stops sending is told from one that has gone by two writes half a second apart; on a link slower than that, a client that has gone is kept until the next keep-alive. |
-| Distributed cluster | Members join and leave outside the log. A snapshot travels as one message. A member that restarts applies its committed log again from its snapshot, since the application's state is the application's to keep. `add_atom` still spreads by broadcast with conflict resolution at each node; only `add_atom_in_order` goes through the log. |
+| Distributed cluster | Who votes changes one member at a time, not several at once. Until the first change every member known counts, as members join and leave. A member that restarts applies its committed log again from its snapshot, since the application's state is the application's to keep. `add_atom` still spreads by broadcast with conflict resolution at each node; only `add_atom_in_order` goes through the log. |
 
 ---
 
