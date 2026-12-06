@@ -268,12 +268,15 @@ Two minor test failures in distributed storage edge cases:
 | Paphos streams that keep a client that closed only its sending side | `stream_probe` in `src/integrations/platform/paphos_server.cr`, [PYGMALION_PLATFORM.md](PYGMALION_PLATFORM.md) |
 | Cluster members that vote changed through the log, one at a time | `add_member`, `remove_member`, `voters` in `src/atomspace/distributed_cluster.cr`, [DISTRIBUTED_ATOMSPACE_CLUSTERING.md](DISTRIBUTED_ATOMSPACE_CLUSTERING.md) |
 | Cluster snapshots handed over in chunks | `snapshot_chunk_size` in `src/atomspace/distributed_cluster.cr`, [DISTRIBUTED_ATOMSPACE_CLUSTERING.md](DISTRIBUTED_ATOMSPACE_CLUSTERING.md) |
+| PLN confidence as evidence: revision adds it, rules carry it through their formulas, assumptions weigh as the prior | `PLN::Evidence` in `src/pln/pln.cr`, [PLN-REASONING-MODULE.md](PLN-REASONING-MODULE.md) |
+| PLN modus ponens that reads P(B\|not A) from a link from (NotLink A) | `Formulas.modus_ponens_value` in `src/pln/pln.cr` |
+| PLN iterations that draw every conclusion of a premise when asked | `PLNEngine#conclusions_per_premise` in `src/pln/pln.cr` |
 
 ### Still simplified
 
 | Area | State |
 |---|---|
-| PLN engine | A premise yields at most one new conclusion per rule per iteration, so a full closure can take many iterations. Confidence uses fixed discounts, not evidence counts. Modus ponens assumes P(B\|not A) = 0.2. (A second derivation that shares part of its evidence with a conclusion is left out whole, and that is meant: a derivation needs all its premises, so the part that is not shared is not evidence on its own.) |
+| PLN engine | Each input's uncertainty is taken as 1/w, the same at every strength, not the binomial s(1-s)/n, which vanishes at 0 and 1. Without a link from (NotLink A), modus ponens takes P(B\|not A) = 0.2, as an assumption. (A second derivation that shares part of its evidence with a conclusion is left out whole, and that is meant: a derivation needs all its premises, so the part that is not shared is not evidence on its own.) |
 | URE rules | Going forward the conjunction rule joins only two facts with an argument in common, and conjoins evaluations alone. The proof search is depth-first with a depth limit and a budget, not a best-first search over the inference tree. An antecedent that is written in an implication counts as a fact, because being in the AtomSpace is all a fact is. |
 | Query language | Clauses are inheritance and subject-predicate-object triples. No path over a variable predicate (SPARQL has none either). A FILTER or BIND sees only what its own block matches. A computed value is a node beside the AtomSpace, not an atom in it. |
 | Pattern mining | Conjunctions join frequent single patterns on shared variables, two clauses by default. A variable is weighed evenly against the atoms that fill its place, whether an atom fills it once or a hundred times. |

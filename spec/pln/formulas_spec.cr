@@ -92,7 +92,10 @@ describe "PLN rules with term probabilities" do
     conclusion = PLN::DeductionRule.new.apply(premise, space).not_nil!
     conclusion.to_s.should eq(%((INHERITANCELINK (CONCEPTNODE "penguin") (CONCEPTNODE "animal"))))
     conclusion.truth_value.strength.should be_close(0.78, 1e-12)
-    conclusion.truth_value.confidence.should be_close(0.9 * 0.9 * 0.9, 1e-12)
+    # Every input has weight 9. The conclusion leans on them by 0.6, 0.6,
+    # -0.24 and 0.4, less than in full, and is a little surer than each.
+    w = 9.0 / (0.6 ** 2 + 0.6 ** 2 + 0.24 ** 2 + 0.4 ** 2)
+    conclusion.truth_value.confidence.should be_close(w / (1 + w), 1e-6)
 
     inverted = PLN::InversionRule.new.apply(premise, space).not_nil!
     inverted.to_s.should eq(%((INHERITANCELINK (CONCEPTNODE "bird") (CONCEPTNODE "penguin"))))
@@ -212,13 +215,15 @@ describe "PLN evidence from several derivations" do
 
     conclusion = rule.apply(ab1, space).not_nil!
     conclusion.truth_value.strength.should be_close(0.81, 1e-12)
-    conclusion.truth_value.confidence.should be_close(0.576, 1e-12)
+    # Weights 4 and 4, and the assumption about a outside b1 (weight 1).
+    w1 = 1.0 / (0.81 / 4 + 0.81 / 4 + 0.01)
+    conclusion.truth_value.confidence.should be_close(w1 / (1 + w1), 1e-6)
 
-    # The second chain says 0.3 with confidence 0.27; the two are revised.
+    # The second chain says 0.3; the two pool their evidence.
     rule.apply(ab2, space).should be(conclusion)
-    c1, c2 = 0.576, 0.27
-    conclusion.truth_value.confidence.should be_close(c1 + c2 - c1 * c2, 1e-12)
-    conclusion.truth_value.strength.should be_close((0.81 * c1 + 0.3 * c2) / (c1 + c2), 1e-12)
+    w2 = 1.0 / (0.36 / 1.5 + 0.25 / 1.0 + 0.25)
+    conclusion.truth_value.confidence.should be_close((w1 + w2) / (1 + w1 + w2), 1e-6)
+    conclusion.truth_value.strength.should be_close((0.81 * w1 + 0.3 * w2) / (w1 + w2), 1e-6)
 
     # Seeing the same chains again adds nothing.
     settled = {conclusion.truth_value.strength, conclusion.truth_value.confidence}
@@ -237,11 +242,13 @@ describe "PLN evidence from several derivations" do
     rule = PLN::DeductionRule.new
 
     rule.apply(premise, space).should be(asserted)
-    derived = 0.9 * 0.9 * 0.9
-    asserted.truth_value.confidence.should be_close(0.5 + derived - 0.5 * derived, 1e-12)
-    asserted.truth_value.strength.should be_close((0.6 * 0.5 + 1.0 * derived) / (0.5 + derived), 1e-12)
+    # All of a is in b, so the chain needs no assumption: weights 9 and 9
+    # in series give 4.5. The assertion brings 1.
+    derived = 4.5
+    asserted.truth_value.confidence.should be_close((1 + derived) / (2 + derived), 1e-6)
+    asserted.truth_value.strength.should be_close((0.6 + 1.0 * derived) / (1 + derived), 1e-6)
     rule.apply(premise, space)
-    asserted.truth_value.confidence.should be_close(0.5 + derived - 0.5 * derived, 1e-12)
+    asserted.truth_value.confidence.should be_close((1 + derived) / (2 + derived), 1e-6)
   end
 
   it "does not let a link's own inverse raise its confidence" do
@@ -252,7 +259,8 @@ describe "PLN evidence from several derivations" do
 
     PLN.create_engine(space).reason(5)
     inverse = space.find_link(AtomSpace::AtomType::INHERITANCE_LINK, [b, a]).not_nil!
-    inverse.truth_value.confidence.should be_close(0.72, 1e-12)
+    w = 1.0 / (1.0 / 9 + 0.8 ** 2)
+    inverse.truth_value.confidence.should be_close(w / (1 + w), 1e-6)
     {link.truth_value.strength, link.truth_value.confidence}.should eq({0.8, 0.9})
   end
 
