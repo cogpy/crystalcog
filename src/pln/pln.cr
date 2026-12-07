@@ -78,6 +78,196 @@ module PLN
                           background : Float64 = BACKGROUND_PROBABILITY) : Float64
       (s_ab * s_a + background * (1.0 - s_a)).clamp(0.0, 1.0)
     end
+
+    # Each rule below gives the strength and confidence of its conclusion
+    # from the truth values it reads. The strength is the formula above;
+    # the confidence is what the evidence of the inputs makes of it (see
+    # Evidence). A term probability a formula needs and no node carries is
+    # an assumption, and goes in with the weight of the prior.
+
+    # A->C from A->B and B->C.
+    def self.deduction_value(ab : AtomSpace::TruthValue, bc : AtomSpace::TruthValue,
+                             b : AtomSpace::Atom, c : AtomSpace::Atom) : {Float64, Float64}
+      s_b = term_probability(b)
+      s_c = term_probability(c)
+      if s_b && s_c && s_b < 1.0 - EPSILON
+        Evidence.conclude([ab.strength, bc.strength, s_b, s_c],
+          [Evidence.weight(ab), Evidence.weight(bc), Evidence.weight(b.truth_value), Evidence.weight(c.truth_value)]) do |v|
+          deduction(v[0], v[1], v[2], v[3])
+        end
+      else
+        # The part of A outside B is taken to reach no C. That is the
+        # assumption, and it matters as much as (1 - s_ab), the share of
+        # A it decides.
+        Evidence.conclude([ab.strength, bc.strength, 0.0],
+          [Evidence.weight(ab), Evidence.weight(bc), Evidence::ASSUMED]) do |v|
+          (v[0] * v[1] + (1.0 - v[0]) * v[2]).clamp(0.0, 1.0)
+        end
+      end
+    end
+
+    # B->A from A->B.
+    def self.inversion_value(ab : AtomSpace::TruthValue, a : AtomSpace::Atom,
+                             b : AtomSpace::Atom) : {Float64, Float64}
+      s_a = term_probability(a)
+      s_b = term_probability(b)
+      if s_a && s_b
+        Evidence.conclude([ab.strength, s_a, s_b],
+          [Evidence.weight(ab), Evidence.weight(a.truth_value), Evidence.weight(b.truth_value)]) do |v|
+          inversion(v[0], v[1], v[2])
+        end
+      else
+        # P(A)/P(B) taken to be 1: the strength is kept.
+        Evidence.conclude([ab.strength, 1.0], [Evidence.weight(ab), Evidence::ASSUMED]) do |v|
+          (v[0] * v[1]).clamp(0.0, 1.0)
+        end
+      end
+    end
+
+    # A->C from A->B and C->B.
+    def self.abduction_value(ab : AtomSpace::TruthValue, cb : AtomSpace::TruthValue,
+                             a : AtomSpace::Atom, b : AtomSpace::Atom, c : AtomSpace::Atom) : {Float64, Float64}
+      s_a = term_probability(a)
+      s_b = term_probability(b)
+      s_c = term_probability(c)
+      if s_a && s_b && s_c
+        Evidence.conclude([ab.strength, cb.strength, s_a, s_b, s_c],
+          [Evidence.weight(ab), Evidence.weight(cb), Evidence.weight(a.truth_value),
+           Evidence.weight(b.truth_value), Evidence.weight(c.truth_value)]) do |v|
+          abduction(v[0], v[1], v[2], v[3], v[4])
+        end
+      else
+        agreement(ab, cb)
+      end
+    end
+
+    # B->C from A->B and A->C.
+    def self.induction_value(ab : AtomSpace::TruthValue, ac : AtomSpace::TruthValue,
+                             a : AtomSpace::Atom, b : AtomSpace::Atom, c : AtomSpace::Atom) : {Float64, Float64}
+      s_a = term_probability(a)
+      s_b = term_probability(b)
+      s_c = term_probability(c)
+      if s_a && s_b && s_c
+        Evidence.conclude([ab.strength, ac.strength, s_a, s_b, s_c],
+          [Evidence.weight(ab), Evidence.weight(ac), Evidence.weight(a.truth_value),
+           Evidence.weight(b.truth_value), Evidence.weight(c.truth_value)]) do |v|
+          induction(v[0], v[1], v[2], v[3], v[4])
+        end
+      else
+        agreement(ab, ac)
+      end
+    end
+
+    # Without term probabilities, abduction and induction weigh how often
+    # the two links agree, at even prior odds. The odds are the assumption;
+    # they matter as much as s*(1 - s), so a decisive agreement hardly
+    # rests on them.
+    private def self.agreement(x : AtomSpace::TruthValue, y : AtomSpace::TruthValue) : {Float64, Float64}
+      Evidence.conclude([x.strength, y.strength, 1.0], [Evidence.weight(x), Evidence.weight(y), Evidence::ASSUMED]) do |v|
+        both = v[2] * v[0] * v[1]
+        agree = both + (1.0 - v[0]) * (1.0 - v[1])
+        agree > 0.0 ? (both / agree).clamp(0.0, 1.0) : 0.0
+      end
+    end
+
+    # B from A->B and A. P(B|not A) is read from a link of the same type
+    # from (NotLink A) to B when the AtomSpace holds one; otherwise it is
+    # BACKGROUND_PROBABILITY, assumed.
+    def self.modus_ponens_value(ab : AtomSpace::Link, a : AtomSpace::TruthValue,
+                                atomspace : AtomSpace::AtomSpace) : {Float64, Float64}
+      background, background_weight = background_of(ab, atomspace)
+      Evidence.conclude([ab.truth_value.strength, a.strength, background],
+        [Evidence.weight(ab.truth_value), Evidence.weight(a), background_weight]) do |v|
+        modus_ponens(v[0], v[1], v[2])
+      end
+    end
+
+    # P(B|not A) for the link A->B, and the weight behind it.
+    def self.background_of(ab : AtomSpace::Link, atomspace : AtomSpace::AtomSpace) : {Float64, Float64}
+      if not_a = atomspace.find_link(AtomSpace::AtomType::NOT_LINK, [ab[0]])
+        if known = atomspace.find_link(ab.type, not_a, ab[1])
+          return {known.truth_value.strength.clamp(0.0, 1.0), Evidence.weight(known.truth_value)}
+        end
+      end
+      {BACKGROUND_PROBABILITY, Evidence::ASSUMED}
+    end
+  end
+
+  # How much evidence stands behind a truth value, and how it carries
+  # through a formula.
+  #
+  # PLN's confidence is c = n/(n + k): n observations against a prior worth
+  # k. The weight w = c/(1 - c) = n/k is the evidence in units of the
+  # prior, and k drops out of everything below.
+  #
+  # - Two independent estimates of one thing add their weights (revision).
+  # - A conclusion drawn by a formula f from inputs x_i of weights w_i has
+  #   1/w = sum_i (df/dx_i)^2 / w_i: each input's uncertainty, taken as
+  #   1/w_i, reaches the conclusion as much as the conclusion leans on that
+  #   input. One input passed through unchanged keeps its weight; inputs a
+  #   product needs in full add like resistors in series, so the conclusion
+  #   is never surer than its weakest input; an input the conclusion
+  #   barely depends on barely matters.
+  # - An assumption is an input of weight 1, the prior's own: as likely
+  #   right as wrong.
+  # - No conclusion holds more evidence than its inputs bring together.
+  module Evidence
+    ASSUMED =    1.0
+    STEP    = 1.0e-6
+
+    def self.weight(tv : AtomSpace::TruthValue) : Float64
+      weight(tv.confidence)
+    end
+
+    def self.weight(confidence : Float64) : Float64
+      c = confidence.clamp(0.0, 1.0)
+      c >= 1.0 ? Float64::INFINITY : c / (1.0 - c)
+    end
+
+    def self.confidence(weight : Float64) : Float64
+      return 1.0 if weight.infinite?
+      return 0.0 unless weight > 0.0
+      (weight / (1.0 + weight)).clamp(0.0, 1.0)
+    end
+
+    # The weight of formula(values), from the weights of the values.
+    def self.propagate(values : Array(Float64), weights : Array(Float64), &formula : Array(Float64) -> Float64) : Float64
+      spread = 0.0
+      values.each_index do |i|
+        w = weights[i]
+        next if w.infinite?
+        rate = slope(values, i, formula)
+        next if rate == 0.0
+        return 0.0 unless w > 0.0
+        spread += rate * rate / w
+      end
+      total = weights.sum
+      spread > 0.0 ? Math.min(1.0 / spread, total) : total
+    end
+
+    # Strength and confidence of formula(values).
+    def self.conclude(values : Array(Float64), weights : Array(Float64), &formula : Array(Float64) -> Float64) : {Float64, Float64}
+      {formula.call(values).clamp(0.0, 1.0), confidence(propagate(values, weights, &formula))}
+    end
+
+    # The formula's rate of change in input i, by a central difference.
+    # Where the formula is held at a bound on one side (a strength of 1
+    # cannot rise), the side that still moves gives the rate.
+    private def self.slope(values : Array(Float64), i : Int32, formula : Array(Float64) -> Float64) : Float64
+      here = formula.call(values)
+      shifted = values.dup
+      shifted[i] = values[i] + STEP
+      up = formula.call(shifted)
+      shifted[i] = values[i] - STEP
+      down = formula.call(shifted)
+      if up == here
+        (here - down) / STEP
+      elsif down == here
+        (up - here) / STEP
+      else
+        (up - down) / (2.0 * STEP)
+      end
+    end
   end
 
   # A per-iteration read view for the built-in inheritance rules. AtomSpace
@@ -291,6 +481,23 @@ module PLN
     def apply_with_context(premise : AtomSpace::Atom, atomspace : AtomSpace::AtomSpace, context : InferenceContext) : AtomSpace::Atom?
       apply(premise, atomspace)
     end
+
+    # The new atoms this premise yields in one pass, at most `limit` of
+    # them (nil: no limit). Rules that can draw several conclusions from
+    # one premise draw them here; the others give what apply added, if
+    # anything.
+    def conclusions(premise : AtomSpace::Atom, atomspace : AtomSpace::AtomSpace, limit : Int32? = 1) : Array(AtomSpace::Atom)
+      before = atomspace.size
+      found = apply(premise, atomspace)
+      found && atomspace.size > before ? [found] : [] of AtomSpace::Atom
+    end
+
+    # The same, reading the engine's per-iteration context.
+    def conclusions_with_context(premise : AtomSpace::Atom, atomspace : AtomSpace::AtomSpace, context : InferenceContext, limit : Int32? = 1) : Array(AtomSpace::Atom)
+      before = atomspace.size
+      found = apply_with_context(premise, atomspace, context)
+      found && atomspace.size > before ? [found] : [] of AtomSpace::Atom
+    end
   end
 
   # Deduction Rule: If A->B and B->C then A->C
@@ -324,12 +531,29 @@ module PLN
       apply_from_candidates(premise, atomspace, context.links_from(premise[1]))
     end
 
+    def conclusions(premise : AtomSpace::Atom, atomspace : AtomSpace::AtomSpace, limit : Int32? = 1) : Array(AtomSpace::Atom)
+      created = [] of AtomSpace::Atom
+      apply_from_candidates(premise, atomspace, atomspace.get_atoms_by_type(AtomSpace::AtomType::INHERITANCE_LINK), created, limit)
+      created
+    end
+
+    def conclusions_with_context(premise : AtomSpace::Atom, atomspace : AtomSpace::AtomSpace, context : InferenceContext, limit : Int32? = 1) : Array(AtomSpace::Atom)
+      created = [] of AtomSpace::Atom
+      return created unless premise.is_a?(AtomSpace::Link)
+      return created unless premise.arity == 2
+
+      apply_from_candidates(premise, atomspace, context.links_from(premise[1]), created, limit)
+      created
+    end
+
     # Draws the first conclusion not yet in the AtomSpace, so every chain
-    # through B gets its turn over successive calls. A chain that leads to
+    # through B gets its turn over successive calls; given `created`, it
+    # draws them all in one pass and puts them there. A chain that leads to
     # a conclusion already known revises that conclusion's truth value,
     # once. When nothing new is left, the first chain's conclusion is
     # returned as it stands.
-    private def apply_from_candidates(premise : AtomSpace::Atom, atomspace : AtomSpace::AtomSpace, inheritance_links : Array(AtomSpace::Atom)) : AtomSpace::Atom?
+    private def apply_from_candidates(premise : AtomSpace::Atom, atomspace : AtomSpace::AtomSpace, inheritance_links : Array(AtomSpace::Atom),
+                                      created : Array(AtomSpace::Atom)? = nil, limit : Int32? = nil) : AtomSpace::Atom?
       return nil unless premise.is_a?(AtomSpace::Link)
       return nil unless premise.arity == 2
 
@@ -357,7 +581,10 @@ module PLN
         conclusion = atomspace.add_link(AtomSpace::AtomType::INHERITANCE_LINK, [a, link[1]],
           AtomSpace::SimpleTruthValue.new(strength, confidence))
         @provenance.record(conclusion, premise, link)
-        return conclusion
+        return conclusion unless created
+        created << conclusion
+        return conclusion if limit && created.size >= limit
+        first_conclusion ||= conclusion
       end
 
       first_conclusion
@@ -368,10 +595,7 @@ module PLN
       tv_ab = premise.truth_value
       tv_bc = link.truth_value
 
-      new_strength = Formulas.deduction(tv_ab.strength, tv_bc.strength,
-        Formulas.term_probability(premise[1]), Formulas.term_probability(link[1]))
-      new_confidence = tv_ab.confidence * tv_bc.confidence * 0.9 # Discount factor
-      {new_strength, new_confidence}
+      Formulas.deduction_value(tv_ab, tv_bc, premise[1], link[1])
     end
   end
 
@@ -397,16 +621,9 @@ module PLN
       a, b = premise[0], premise[1]
 
       # Bayes' rule when both terms carry a probability; otherwise the
-      # strength is kept and only the confidence is discounted.
-      tv = premise.truth_value
-      inverted_strength = Formulas.inversion(tv.strength,
-        Formulas.term_probability(a), Formulas.term_probability(b))
-      inverted_confidence = tv.confidence * 0.8 # Discount for inversion
-
-      inverted_tv = AtomSpace::SimpleTruthValue.new(
-        inverted_strength.clamp(0.0, 1.0),
-        inverted_confidence.clamp(0.0, 1.0)
-      )
+      # strength is kept, on the assumption that A and B are as likely.
+      inverted_strength, inverted_confidence = Formulas.inversion_value(premise.truth_value, a, b)
+      inverted_tv = AtomSpace::SimpleTruthValue.new(inverted_strength, inverted_confidence)
 
       # B->A may be known already, asserted or derived another way. This
       # link is then one more piece of evidence for it, counted once.
@@ -458,8 +675,7 @@ module PLN
           tv_a = atom.truth_value
 
           # P(B) = P(B|A) * P(A) + P(B|¬A) * P(¬A)
-          new_strength = Formulas.modus_ponens(tv_ab.strength, tv_a.strength)
-          new_confidence = [tv_ab.confidence, tv_a.confidence].min * 0.9 # Discount factor
+          new_strength, new_confidence = Formulas.modus_ponens_value(premise, tv_a, atomspace)
 
           new_tv = AtomSpace::SimpleTruthValue.new(new_strength, new_confidence)
 
@@ -496,8 +712,7 @@ module PLN
 
       tv_ab = premise.truth_value
       tv_a = fact.truth_value
-      new_strength = Formulas.modus_ponens(tv_ab.strength, tv_a.strength)
-      new_confidence = [tv_ab.confidence, tv_a.confidence].min * 0.9
+      new_strength, new_confidence = Formulas.modus_ponens_value(premise, tv_a, atomspace)
       new_tv = AtomSpace::SimpleTruthValue.new(new_strength, new_confidence)
 
       existing_b = atomspace.get_nodes_by_name(b.name, b.type).first?
@@ -543,9 +758,26 @@ module PLN
       apply_from_candidates(premise, atomspace, context.links_to(premise[1]))
     end
 
-    # As for deduction: the first conclusion that is new; a pair of
-    # premises that leads to a known conclusion revises it once.
-    private def apply_from_candidates(premise : AtomSpace::Atom, atomspace : AtomSpace::AtomSpace, inheritance_links : Array(AtomSpace::Atom)) : AtomSpace::Atom?
+    def conclusions(premise : AtomSpace::Atom, atomspace : AtomSpace::AtomSpace, limit : Int32? = 1) : Array(AtomSpace::Atom)
+      created = [] of AtomSpace::Atom
+      apply_from_candidates(premise, atomspace, atomspace.get_atoms_by_type(AtomSpace::AtomType::INHERITANCE_LINK), created, limit)
+      created
+    end
+
+    def conclusions_with_context(premise : AtomSpace::Atom, atomspace : AtomSpace::AtomSpace, context : InferenceContext, limit : Int32? = 1) : Array(AtomSpace::Atom)
+      created = [] of AtomSpace::Atom
+      return created unless premise.is_a?(AtomSpace::Link)
+      return created unless premise.arity == 2
+
+      apply_from_candidates(premise, atomspace, context.links_to(premise[1]), created, limit)
+      created
+    end
+
+    # As for deduction: the first conclusion that is new, or all of them
+    # into `created`; a pair of premises that leads to a known conclusion
+    # revises it once.
+    private def apply_from_candidates(premise : AtomSpace::Atom, atomspace : AtomSpace::AtomSpace, inheritance_links : Array(AtomSpace::Atom),
+                                      created : Array(AtomSpace::Atom)? = nil, limit : Int32? = nil) : AtomSpace::Atom?
       return nil unless premise.is_a?(AtomSpace::Link)
       return nil unless premise.arity == 2
 
@@ -576,7 +808,10 @@ module PLN
         conclusion = atomspace.add_link(AtomSpace::AtomType::INHERITANCE_LINK, [a, c],
           AtomSpace::SimpleTruthValue.new(strength, confidence))
         @provenance.record(conclusion, premise, link)
-        return conclusion
+        return conclusion unless created
+        created << conclusion
+        return conclusion if limit && created.size >= limit
+        first_conclusion ||= conclusion
       end
 
       first_conclusion
@@ -587,10 +822,7 @@ module PLN
       tv_ab = premise.truth_value
       tv_cb = link.truth_value
 
-      new_strength = Formulas.abduction(tv_ab.strength, tv_cb.strength,
-        Formulas.term_probability(premise[0]), Formulas.term_probability(premise[1]), Formulas.term_probability(link[0]))
-      new_confidence = Math.min(tv_ab.confidence, tv_cb.confidence) * 0.6 # Lower confidence for abduction
-      {new_strength.clamp(0.0, 1.0), new_confidence.clamp(0.0, 1.0)}
+      Formulas.abduction_value(tv_ab, tv_cb, premise[0], premise[1], link[0])
     end
   end
 
@@ -667,13 +899,9 @@ module PLN
                  end
       return nil unless evidence
 
-      # P(B|A) approximated by implication strength; update B's TV
-      p_b_given_a = tv_impl.strength
-      p_a = evidence.truth_value.strength
-      p_b = p_b_given_a * p_a + 0.1 * (1.0 - p_a) # weak background
-      conf = Math.min(tv_impl.confidence, evidence.truth_value.confidence) * 0.85
-
-      new_tv = AtomSpace::SimpleTruthValue.new(p_b.clamp(0.0, 1.0), conf.clamp(0.0, 1.0))
+      # P(B) = P(B|A)P(A) + P(B|not A)P(not A), as for modus ponens.
+      p_b, conf = Formulas.modus_ponens_value(premise, evidence.truth_value, atomspace)
+      new_tv = AtomSpace::SimpleTruthValue.new(p_b, conf)
 
       if b.is_a?(AtomSpace::Node)
         atomspace.add_node(b.type, b.name, new_tv)
@@ -709,9 +937,18 @@ module PLN
 
       return nil if similar.empty?
 
-      avg_s = similar.sum { |l| l.truth_value.strength } / similar.size
-      avg_c = similar.sum { |l| l.truth_value.confidence } / similar.size * 0.7
-      new_tv = AtomSpace::SimpleTruthValue.new(avg_s.clamp(0.0, 1.0), avg_c.clamp(0.0, 1.0))
+      # The predicate's other applications, pooled by their evidence, and
+      # the assumption that this one is like them.
+      weights = similar.map { |l| Evidence.weight(l.truth_value) }
+      certain = weights.count(&.infinite?)
+      total = weights.sum
+      return nil unless total > 0.0
+      shares = weights.map { |w| certain > 0 ? (w.infinite? ? 1.0 / certain : 0.0) : w / total }
+      values = similar.map(&.truth_value.strength) << 0.0
+      strength, confidence = Evidence.conclude(values, weights + [Evidence::ASSUMED]) do |v|
+        (shares.each_with_index.sum { |share, i| share * v[i] } + v[-1]).clamp(0.0, 1.0)
+      end
+      new_tv = AtomSpace::SimpleTruthValue.new(strength, confidence)
 
       if new_tv.confidence > premise.truth_value.confidence
         premise.truth_value = new_tv
@@ -753,27 +990,28 @@ module PLN
     end
   end
 
-  # Joint probability inference from independent (or weakly dependent) factors
+  # Joint probability inference from independent (or weakly dependent)
+  # factors. The confidence is what the evidence of the two makes of the
+  # result (see Evidence).
   module JointProbability
     # Independent joint: P(A and B) = P(A) * P(B)
     def self.independent(tv_a : AtomSpace::TruthValue, tv_b : AtomSpace::TruthValue) : AtomSpace::SimpleTruthValue
-      s = tv_a.strength * tv_b.strength
-      c = tv_a.confidence * tv_b.confidence
-      AtomSpace::SimpleTruthValue.new(s.clamp(0.0, 1.0), c.clamp(0.0, 1.0))
+      combine(tv_a, tv_b) { |v| v[0] * v[1] }
     end
 
     # Noisy-OR: P(A or B) = 1 - (1-P(A))*(1-P(B))
     def self.noisy_or(tv_a : AtomSpace::TruthValue, tv_b : AtomSpace::TruthValue) : AtomSpace::SimpleTruthValue
-      s = 1.0 - (1.0 - tv_a.strength) * (1.0 - tv_b.strength)
-      c = Math.min(tv_a.confidence, tv_b.confidence)
-      AtomSpace::SimpleTruthValue.new(s.clamp(0.0, 1.0), c.clamp(0.0, 1.0))
+      combine(tv_a, tv_b) { |v| 1.0 - (1.0 - v[0]) * (1.0 - v[1]) }
     end
 
     # Conditional joint using P(A|B) approx: P(A and B) = P(A|B) * P(B)
     def self.conditional(tv_a_given_b : AtomSpace::TruthValue, tv_b : AtomSpace::TruthValue) : AtomSpace::SimpleTruthValue
-      s = tv_a_given_b.strength * tv_b.strength
-      c = tv_a_given_b.confidence * tv_b.confidence
-      AtomSpace::SimpleTruthValue.new(s.clamp(0.0, 1.0), c.clamp(0.0, 1.0))
+      combine(tv_a_given_b, tv_b) { |v| v[0] * v[1] }
+    end
+
+    private def self.combine(x : AtomSpace::TruthValue, y : AtomSpace::TruthValue, &formula : Array(Float64) -> Float64) : AtomSpace::SimpleTruthValue
+      s, c = Evidence.conclude([x.strength, y.strength], [Evidence.weight(x), Evidence.weight(y)], &formula)
+      AtomSpace::SimpleTruthValue.new(s, c)
     end
   end
 
@@ -794,7 +1032,7 @@ module PLN
       return nil unless premise.outgoing.size == 2
 
       # If we have Implication(Inheritance(A,B), Inheritance(B,C)),
-      # try to conclude Inheritance(A,C) with discounted confidence
+      # try to conclude Inheritance(A,C); it rests on all three
       left, right = premise.outgoing[0], premise.outgoing[1]
       return nil unless left.is_a?(AtomSpace::Link) && right.is_a?(AtomSpace::Link)
       return nil unless left.type == AtomSpace::AtomType::INHERITANCE_LINK
@@ -805,15 +1043,20 @@ module PLN
       b2, c = right.outgoing[0], right.outgoing[1]
       return nil unless b1 == b2
 
-      s = premise.truth_value.strength * left.truth_value.strength * right.truth_value.strength
-      conf = premise.truth_value.confidence * 0.5
-      new_tv = AtomSpace::SimpleTruthValue.new(s.clamp(0.0, 1.0), conf.clamp(0.0, 1.0))
+      tvs = [premise.truth_value, left.truth_value, right.truth_value]
+      s, conf = Evidence.conclude(tvs.map(&.strength), tvs.map { |tv| Evidence.weight(tv) }) do |v|
+        v[0] * v[1] * v[2]
+      end
+      new_tv = AtomSpace::SimpleTruthValue.new(s, conf)
 
       atomspace.add_link(AtomSpace::AtomType::INHERITANCE_LINK, [a, c], new_tv)
     end
   end
 
-  # PLN truth value revision formula (OpenCog-style)
+  # PLN revision: two independent estimates of one thing pool their
+  # evidence. The weights add (n = n1 + n2) and the strength is the mean
+  # of the two, weighted by evidence. Certain estimates outweigh any
+  # others; two certain ones are averaged.
   def self.revise_truth_values(tv1 : AtomSpace::TruthValue, tv2 : AtomSpace::TruthValue) : AtomSpace::SimpleTruthValue
     revise_truth_values(tv1, tv2.strength, tv2.confidence)
   end
@@ -821,22 +1064,40 @@ module PLN
   # The same, with the second truth value given as two numbers so that a
   # rule revising many conclusions need not build an object for each.
   def self.revise_truth_values(tv1 : AtomSpace::TruthValue, strength2 : Float64, confidence2 : Float64) : AtomSpace::SimpleTruthValue
-    c1 = tv1.confidence
-    c2 = confidence2
-    total_c = c1 + c2 - c1 * c2
-    return AtomSpace::SimpleTruthValue.new(tv1.strength, c1) if total_c <= 0.0
+    w1 = Evidence.weight(tv1.confidence)
+    w2 = Evidence.weight(confidence2)
+    if w1.infinite? || w2.infinite?
+      strength = if w1.infinite? && w2.infinite?
+                   (tv1.strength + strength2) / 2.0
+                 else
+                   w1.infinite? ? tv1.strength : strength2
+                 end
+      return AtomSpace::SimpleTruthValue.new(strength.clamp(0.0, 1.0), 1.0)
+    end
+    total = w1 + w2
+    return AtomSpace::SimpleTruthValue.new(tv1.strength, tv1.confidence) unless total > 0.0
 
-    # Confidence-weighted strength
-    w1 = c1 / (c1 + c2)
-    w2 = c2 / (c1 + c2)
-    strength = w1 * tv1.strength + w2 * strength2
-    AtomSpace::SimpleTruthValue.new(strength.clamp(0.0, 1.0), total_c.clamp(0.0, 1.0))
+    strength = (w1 * tv1.strength + w2 * strength2) / total
+    AtomSpace::SimpleTruthValue.new(strength.clamp(0.0, 1.0), Evidence.confidence(total))
   end
 
   # PLN Reasoning Engine
   class PLNEngine
     @rules : Array(PLNRule)
     @has_custom_rules : Bool
+
+    # How many new conclusions one premise may yield to one rule in an
+    # iteration; nil for all of them. With nil, iteration n holds every
+    # conclusion n steps deep, which on a dense graph is most of the closure
+    # (n^2 links, n^3 derivations) within a few iterations. With 1, the
+    # default, the work of an iteration stays near the size of the graph,
+    # and a premise's further conclusions come in later iterations.
+    getter conclusions_per_premise : Int32? = 1
+
+    def conclusions_per_premise=(limit : Int32?)
+      raise ArgumentError.new("conclusions_per_premise must be at least 1, or nil for all") if limit && limit < 1
+      @conclusions_per_premise = limit
+    end
 
     def initialize(@atomspace : AtomSpace::AtomSpace)
       provenance = Provenance.new
@@ -871,7 +1132,6 @@ module PLN
 
       while iterations < max_iterations
         iteration_new_atoms = [] of AtomSpace::Atom
-        initial_atomspace_size = @atomspace.size
 
         # Apply rules to a snapshot of atoms. The stock rule set uses the
         # PLN-local context; any caller-added rule retains direct scan behavior.
@@ -880,23 +1140,18 @@ module PLN
 
         iteration_atoms.each do |atom|
           @rules.each do |rule|
-            if rule.applies_to?(atom)
-              new_atom = if context
-                           rule.apply_with_context(atom, @atomspace, context)
-                         else
-                           rule.apply(atom, @atomspace)
-                         end
-              if new_atom
-                # Check if this actually added a new atom to the atomspace
-                if @atomspace.size > initial_atomspace_size
-                  iteration_new_atoms << new_atom
-                  initial_atomspace_size = @atomspace.size # Update for next check
-                  if context && new_atom.type == AtomSpace::AtomType::INHERITANCE_LINK
-                    context.add_inheritance(new_atom, @atomspace)
-                  end
-                  CogUtil::Logger.debug("PLN: Applied #{rule.name} to #{atom}, created #{new_atom}")
-                end
-              end
+            next unless rule.applies_to?(atom)
+
+            # The conclusions the premise yields in this pass.
+            created = if context
+                        rule.conclusions_with_context(atom, @atomspace, context, @conclusions_per_premise)
+                      else
+                        rule.conclusions(atom, @atomspace, @conclusions_per_premise)
+                      end
+            created.each do |new_atom|
+              iteration_new_atoms << new_atom
+              context.add_inheritance(new_atom, @atomspace) if context && new_atom.type == AtomSpace::AtomType::INHERITANCE_LINK
+              CogUtil::Logger.debug("PLN: Applied #{rule.name} to #{atom}, created #{new_atom}")
             end
           end
         end
