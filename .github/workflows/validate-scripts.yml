@@ -87,3 +87,17 @@ jobs:
           python3 scripts/e2e/test_crystal_version_pins.py --self-test
           python3 scripts/e2e/test_crystal_version_pins.py
           bash scripts/e2e/test_e2e_harness.sh
+
+  validate-qwen3-acceptance-runner:
+    name: Validate Qwen3 Acceptance Runner (offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test offline orchestration and manual workflow contracts
+        run: python3 -B -m unittest discover -s scripts/tests -p 'test_qwen3_real_acceptance.py' -v
