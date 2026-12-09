@@ -13,6 +13,7 @@ class AphroditeJax::Qwen3
       @k_cache.map(&.to_a),
       @v_cache.map(&.to_a),
       @logits.to_a,
+      @initialized_length,
     }
   end
 end
@@ -220,7 +221,7 @@ describe "AphroditeJax::Qwen3 forward input preflight contract (offline)" do
         model.input_contract_spec_snapshot.should eq(before)
 
         # The caller has initialized position zero and supplies its suffix at
-        # position one; the contract adds no gap/session tracking semantics.
+        # position one; rejected inputs must keep that prefix reusable.
         continued = model.forward(full_tokens[1, full_tokens.size - 1], 1)
         fresh = AphroditeJax::Qwen3.load(dir, Qwen3InputContractFixtures::MAX_LEN)
         recomputed = fresh.forward(full_tokens, 0)
@@ -259,7 +260,7 @@ describe "AphroditeJax::Qwen3 forward input preflight contract (offline)" do
     end
   end
 
-  it "keeps valid overwrite-at-zero behavior without imposing session tracking" do
+  it "keeps valid overwrite-at-zero behavior" do
     Qwen3InputContractFixtures.with_model do |dir|
       model = AphroditeJax::Qwen3.load(dir, Qwen3InputContractFixtures::MAX_LEN)
       model.forward(Qwen3InputContractFixtures::FULL_TOKENS, 0)

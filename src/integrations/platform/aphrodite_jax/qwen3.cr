@@ -114,6 +114,8 @@ module AphroditeJax
 
     getter config : Qwen3Config
     getter max_len : Int32
+    # Only this contiguous KV prefix is reusable; a rewrite discards its tail.
+    getter initialized_length : Int32 = 0
     @embed : Slice(UInt16)
     @lm_head : Slice(UInt16)
     @final_norm : Slice(Float32)
@@ -191,6 +193,7 @@ module AphroditeJax
     # Run `tokens` at positions start_pos... through the model, filling the
     # KV cache, and return the logits of the last token. The returned slice
     # is reused: it is valid until the next call.
+    # Rewinds within the initialized prefix are supported, but gaps are not.
     def forward(tokens : Array(Int32), start_pos : Int32) : Slice(Float32)
       c = @config
       # Reject the complete request before activation allocation or cache writes.
@@ -203,6 +206,12 @@ module AphroditeJax
       tokens.each do |tok|
         raise ArgumentError.new("token id #{tok} out of range") unless 0 <= tok < c.vocab
       end
+      if start_pos > @initialized_length
+        raise ArgumentError.new("start_pos #{start_pos} exceeds initialized KV prefix length #{@initialized_length}")
+      end
+      # An unexpected inference failure must not leave an old suffix reusable.
+      # Positions before start_pos remain valid even if this call writes partly.
+      @initialized_length = start_pos
       d = c.hidden
       q_dim = c.heads * c.head_dim
       kv_dim = c.kv_heads * c.head_dim
@@ -290,6 +299,7 @@ module AphroditeJax
       last = buf.h[0, d]
       Kernels.rmsnorm(last, x[(n - 1) * d, d], @final_norm, c.eps)
       Kernels.matmul(@logits, last, @lm_head, 1, c.vocab, d)
+      @initialized_length = context_len
       @logits
     end
 

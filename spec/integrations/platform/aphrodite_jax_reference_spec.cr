@@ -193,6 +193,41 @@ describe "AphroditeJax::Qwen3 independent Hugging Face full-logit oracle (offlin
             start.should eq(fixture.tokens.size)
           end
         end
+
+        it "matches the HF vectors after reusing a prefix and shortening its correct tail through #{entry_point}" do
+          fixture = Qwen3Reference::Fixture.new(id)
+          model = fixture.construct(entry_point)
+          model.forward(fixture.tokens, 0)
+          fixture.check(model.forward(fixture.tokens[1, 2], 1), 2, :reused_prefix)
+          model.initialized_length.should eq(3)
+          expect_raises(ArgumentError, /initialized KV prefix length 3/) { model.forward([fixture.tokens[4]], 4) }
+          fixture.check(model.forward(fixture.tokens[3, 2], 3), 4, :reused_continuation)
+          model.initialized_length.should eq(fixture.tokens.size)
+        end
+
+        it "matches the HF vectors after zero and nonzero branch rewrites and continuation through #{entry_point}" do
+          fixture = Qwen3Reference::Fixture.new(id)
+          # Each old branch shares exactly the first `shared` reference tokens.
+          # Rewrite its next token, compare that reference prefix in full, then
+          # append the reference continuation. No new golden data is generated.
+          (0...fixture.tokens.size - 1).each do |shared|
+            model = fixture.construct(entry_point)
+            old_tokens = fixture.tokens.map_with_index do |token, position|
+              position < shared ? token : (token + 1) % fixture.config.vocab
+            end
+            model.forward(old_tokens, 0)
+            fixture.check(model.forward([fixture.tokens[shared]], shared), shared, :rewritten_prefix)
+            model.initialized_length.should eq(shared + 1)
+            if shared + 2 < model.max_len
+              expect_raises(ArgumentError, /initialized KV prefix length #{shared + 1}/) do
+                model.forward([fixture.tokens.last], shared + 2)
+              end
+            end
+            suffix = fixture.tokens[shared + 1..]
+            fixture.check(model.forward(suffix, shared + 1), 4, :rewritten_continuation)
+            model.initialized_length.should eq(fixture.tokens.size)
+          end
+        end
       end
     end
   end
