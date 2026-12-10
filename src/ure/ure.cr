@@ -325,7 +325,8 @@ module URE
   # The chainers apply it wherever atoms fit the premises together, and
   # choose it for a goal the conclusion unifies with. The block computes
   # the conclusion's truth value from those of the premises; without one
-  # strengths and confidences are multiplied, and confidence loses a tenth.
+  # the strengths are multiplied, and the conclusion holds the evidence
+  # the premises give that product (see AtomSpace::Evidence).
   class PatternRule < Rule
     getter name : String
     getter premise_patterns : Array(AtomSpace::Atom)
@@ -346,9 +347,7 @@ module URE
 
     def self.new(name : String, premise_patterns : Array(AtomSpace::Atom), conclusion_pattern : AtomSpace::Atom) : PatternRule
       new(name, premise_patterns, conclusion_pattern) do |values|
-        strength = values.product(1.0, &.strength)
-        confidence = values.product(1.0, &.confidence) * 0.9
-        AtomSpace::SimpleTruthValue.new(strength, confidence).as(AtomSpace::TruthValue)
+        AtomSpace::Evidence.derive(values, &.product).as(AtomSpace::TruthValue)
       end
     end
 
@@ -394,11 +393,9 @@ module URE
       # Do not conjoin open patterns containing free variables
       return nil if premises.any? { |p| contains_variable?(p) }
 
-      # Calculate conjunction truth value
-      min_strength = premises.map(&.truth_value.strength).min
-      min_confidence = premises.map(&.truth_value.confidence).min
-
-      tv = AtomSpace::SimpleTruthValue.new(min_strength, min_confidence * 0.9)
+      # As true as the least true part, and as sure as the evidence for
+      # that part.
+      tv = AtomSpace::Evidence.derive(premises.map(&.truth_value), &.min)
 
       # Create AND link
       atomspace.add_link(AtomSpace::AtomType::AND_LINK, premises, tv)
@@ -544,12 +541,8 @@ module URE
         a, b = link1.outgoing[0], link1.outgoing[1]
         c = link2.outgoing[1]
 
-        # Calculate new truth value using transitivity formula
-        tv1, tv2 = link1.truth_value, link2.truth_value
-        new_strength = tv1.strength * tv2.strength
-        new_confidence = tv1.confidence * tv2.confidence * 0.9 # Slight confidence reduction
-
-        tv = AtomSpace::SimpleTruthValue.new(new_strength, new_confidence)
+        # Both links are needed in full: the strengths multiply.
+        tv = AtomSpace::Evidence.derive([link1.truth_value, link2.truth_value], &.product)
 
         # Create new inheritance link
         atomspace.add_inheritance_link(a, c, tv)
@@ -590,11 +583,7 @@ module URE
 
       # Exact match (ground implication)
       if antecedent == if_part
-        tv_impl = implication.truth_value
-        tv_ante = antecedent.truth_value
-        new_strength = [tv_ante.strength, tv_impl.strength].min
-        new_confidence = tv_ante.confidence * tv_impl.confidence * 0.95
-        tv = AtomSpace::SimpleTruthValue.new(new_strength, new_confidence)
+        tv = conclusion_value(implication, antecedent)
 
         if then_part.is_a?(AtomSpace::EvaluationLink)
           return atomspace.add_evaluation_link(then_part.predicate, then_part.arguments, tv)
@@ -619,17 +608,19 @@ module URE
       grounded_args = substitute_bindings(then_part.arguments, bindings, atomspace)
       return nil unless grounded_args
 
-      tv_impl = implication.truth_value
-      tv_ante = antecedent.truth_value
-      new_strength = [tv_ante.strength, tv_impl.strength].min
-      new_confidence = tv_ante.confidence * tv_impl.confidence * 0.95
-      tv = AtomSpace::SimpleTruthValue.new(new_strength, new_confidence)
+      tv = conclusion_value(implication, antecedent)
 
       atomspace.add_evaluation_link(then_part.predicate, grounded_args, tv)
     end
 
     def fitness(premises : Array(AtomSpace::Atom)) : Float64
       premises.map(&.truth_value.strength).min
+    end
+
+    # The consequent is as true as the weaker of the implication and the
+    # antecedent, and as sure as the evidence for that one.
+    private def conclusion_value(implication : AtomSpace::Atom, antecedent : AtomSpace::Atom) : AtomSpace::TruthValue
+      AtomSpace::Evidence.derive([antecedent.truth_value, implication.truth_value], &.min)
     end
 
     # Each implication with what it can be applied to: its own antecedent
@@ -807,10 +798,7 @@ module URE
       return nil unless b == b2
       return nil if a == c
 
-      tv1, tv2 = link1.truth_value, link2.truth_value
-      new_strength = tv1.strength * tv2.strength
-      new_confidence = tv1.confidence * tv2.confidence * 0.9
-      tv = AtomSpace::SimpleTruthValue.new(new_strength, new_confidence)
+      tv = AtomSpace::Evidence.derive([link1.truth_value, link2.truth_value], &.product)
 
       predicate = link1.predicate
       # Derive "above" from stacked "on" relations for spatial reasoning
@@ -1234,20 +1222,14 @@ module URE
       groundings
     end
 
-    # Truth value fulfillment query - update target truth values
+    # The truth value the target has once the search is done: that of the
+    # AtomSpace's atom for it, which holds what the rules concluded. A
+    # target with variables stands for each of its instances, and those are
+    # different claims, not estimates of one thing to pool; the instance
+    # with the most evidence answers. Nil when nothing found is the target.
     def truth_value_fulfillment_query(target : AtomSpace::Atom) : AtomSpace::TruthValue?
-      chain_results = do_chain(target)
-      return nil if chain_results.empty?
-
-      # Aggregate truth values from inference paths
-      strengths = chain_results.map(&.truth_value.strength)
-      confidences = chain_results.map(&.truth_value.confidence)
-
-      # Use revision formula for combining truth values
-      combined_strength = strengths.sum / strengths.size
-      combined_confidence = confidences.sum / confidences.size * 0.9 # Conservative confidence
-
-      AtomSpace::SimpleTruthValue.new(combined_strength, combined_confidence)
+      answers = do_chain(target).select { |atom| Unifier.ground?(atom) && Unifier.unifiable?(target, atom) }
+      answers.max_by?(&.truth_value.confidence).try(&.truth_value)
     end
 
     private def termination_criteria_met? : Bool
@@ -1439,14 +1421,9 @@ module URE
         # Use rule-specific truth value calculation
         premise_atoms = node.premises.map(&.target)
 
-        # Apply rule to get inferred strength and confidence
-        strengths = premise_atoms.map(&.truth_value.strength)
-        confidences = premise_atoms.map(&.truth_value.confidence)
-
-        inferred_strength = strengths.min                              # Conservative estimate
-        inferred_confidence = confidences.sum / confidences.size * 0.8 # Reduced confidence
-
-        AtomSpace::SimpleTruthValue.new(inferred_strength, inferred_confidence)
+        # As true as the least true premise, and as sure as the evidence
+        # for that one.
+        AtomSpace::Evidence.derive(premise_atoms.map(&.truth_value), &.min)
       else
         node.target.truth_value
       end

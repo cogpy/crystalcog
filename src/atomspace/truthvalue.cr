@@ -4,6 +4,7 @@
 # Truth values represent degrees of belief and confidence in atomic propositions.
 
 require "../cogutil/cogutil"
+require "./evidence"
 
 module AtomSpace
   # Type aliases for truth value components
@@ -125,14 +126,11 @@ module AtomSpace
       SimpleTruthValue.new(strength, confidence)
     end
 
+    # Two estimates of one atom pool their evidence (see Evidence.revise):
+    # two halfway-sure estimates make one surer than either, not a certain
+    # one.
     def merge(other : TruthValue) : TruthValue
-      # Weighted average based on confidence
-      total_conf = confidence + other.confidence
-      return clone if total_conf == 0.0
-
-      new_strength = (strength * confidence + other.strength * other.confidence) / total_conf
-      new_confidence = total_conf > 1.0 ? 1.0 : total_conf
-
+      new_strength, new_confidence = Evidence.revise(strength, confidence, other.strength, other.confidence)
       SimpleTruthValue.new(new_strength, new_confidence)
     end
   end
