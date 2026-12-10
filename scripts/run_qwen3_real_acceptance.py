@@ -41,7 +41,7 @@ EXPECTED_TESTS = {
 EXPECTED_MODES = {
     f"{case}/{mode}"
     for case in ("prompt5", "continuation12")
-    for mode in ("load_batch", "load_incremental", "direct_chunked")
+    for mode in ("load_batch", "load_incremental", "direct_chunked", "load_rewind", "direct_rewind")
 }
 BLOCK_BYTES = 1024 * 1024
 DOWNLOAD_SECONDS = 600
@@ -251,7 +251,7 @@ def collect_evidence(log_path, junit_path):
             raise AcceptanceError("unexpected full-vector tolerance")
         modes[mode] = error
     if modes.keys() != EXPECTED_MODES:
-        raise AcceptanceError("all six full-vector diagnostic modes are required")
+        raise AcceptanceError("all ten full-vector diagnostic modes are required")
     if not junit_path.is_file() or junit_path.stat().st_size > MAX_LOG_BYTES:
         raise AcceptanceError("missing or oversize Crystal JUnit evidence")
     try:
@@ -347,7 +347,7 @@ def main(argv=None):
         annotate_junit(junit, summary["git_head"], summary["working_tree_dirty"])
         summary["elapsed_seconds"] = round(time.monotonic() - started, 3)
         (output / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
-        message = ("PASS: all three real examples and six modes accepted" if summary["numerical_acceptance"]
+        message = ("PASS: all three real examples and ten modes accepted" if summary["numerical_acceptance"]
                    else "FAIL: " + summary["error"])
         (output / "runner.log").write_text(message + "\n", encoding="utf-8")
         print(message)

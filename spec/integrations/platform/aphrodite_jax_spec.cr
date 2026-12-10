@@ -223,6 +223,21 @@ describe "AphroditeJax with Qwen3-0.6B weights" do
       end
       Qwen3RealReference.check(step, "continuation12", :load_incremental)
       (0...step.size).max_of { |i| (step[i] - batch[i]).abs }.should be < 0.02
+
+      # Change the old suffix before restoring the pinned prefix and continuation.
+      model.initialized_length.should eq(12)
+      model.forward(Array(Int32).new(7, Qwen3RealReference::PROMPT.last), 5)
+      model.initialized_length.should eq(12)
+      rewound = model.forward([Qwen3RealReference::PROMPT.last], 4)
+      Qwen3RealReference.check(rewound, "prompt5", :load_rewind)
+      model.initialized_length.should eq(5)
+      saved_logits = rewound.to_a
+      expect_raises(ArgumentError, /initialized KV prefix length 5/) { model.forward([toks.last], 11) }
+      model.initialized_length.should eq(5)
+      rewound.to_a.should eq(saved_logits)
+      restored = model.forward(toks[5, 7], 5)
+      Qwen3RealReference.check(restored, "continuation12", :load_rewind)
+      model.initialized_length.should eq(12)
     end
   else
     pending "set QWEN3_MODEL_DIR to check real Qwen3-0.6B logits"

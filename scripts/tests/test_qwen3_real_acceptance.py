@@ -250,11 +250,20 @@ class DownloadTests(OfflineHarness):
 
 
 class EvidenceTests(OfflineHarness):
+    def test_required_modes_include_exactly_four_rewritten_diagnostics(self):
+        self.assertEqual(runner.EXPECTED_MODES, {
+            "prompt5/load_batch", "continuation12/load_batch",
+            "prompt5/load_incremental", "continuation12/load_incremental",
+            "prompt5/direct_chunked", "continuation12/direct_chunked",
+            "prompt5/load_rewind", "continuation12/load_rewind",
+            "prompt5/direct_rewind", "continuation12/direct_rewind",
+        })
+
     def test_actual_three_dot_formatter_prefix_is_accepted(self):
         log, xml = self.write_evidence()
         text = log.read_text().replace("Qwen3 genuine", "...Qwen3 genuine", 1)
         log.write_text(text)
-        self.assertEqual(len(runner.collect_evidence(log, xml)["max_absolute_errors"]), 6)
+        self.assertEqual(len(runner.collect_evidence(log, xml)["max_absolute_errors"]), 10)
 
     def test_successful_structured_parsing_is_unit_harness_not_numerics(self):
         log, xml = self.write_evidence()
@@ -283,6 +292,23 @@ class EvidenceTests(OfflineHarness):
         for values in ([], modes[:-1], modes + modes[:1], modes + ["prompt5/unknown"]):
             with self.subTest(values=values), self.assertRaises(runner.AcceptanceError):
                 runner.collect_evidence(*self.write_evidence(modes=values))
+
+    def test_old_six_modes_and_each_missing_rewritten_mode_rejected(self):
+        original = {
+            "prompt5/load_batch", "continuation12/load_batch",
+            "prompt5/load_incremental", "continuation12/load_incremental",
+            "prompt5/direct_chunked", "continuation12/direct_chunked",
+        }
+        rewritten = {
+            "prompt5/load_rewind", "continuation12/load_rewind",
+            "prompt5/direct_rewind", "continuation12/direct_rewind",
+        }
+        with self.assertRaisesRegex(runner.AcceptanceError, "all ten"):
+            runner.collect_evidence(*self.write_evidence(modes=sorted(original)))
+        for missing in sorted(rewritten):
+            modes = sorted((original | rewritten) - {missing})
+            with self.subTest(missing=missing), self.assertRaisesRegex(runner.AcceptanceError, "all ten"):
+                runner.collect_evidence(*self.write_evidence(modes=modes))
 
     def test_nonfinite_negative_malformed_and_loosened_tolerance_rejected(self):
         for original, changed in ((": 0.001 ", ": nan "), (": 0.001 ", ": inf "), (": 0.001 ", ": -1 "),
