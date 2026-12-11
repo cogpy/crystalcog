@@ -51,10 +51,12 @@ describe URE do
       result.should_not be_nil
       result.not_nil!.type.should eq(AtomSpace::AtomType::AND_LINK)
 
-      # Truth value should be minimum of both
+      # As true as the less true fact, and as sure as the evidence for
+      # that one: the other could move a little without changing the
+      # conjunction.
       tv = result.not_nil!.truth_value
-      tv.strength.should eq(0.7)                # min(0.8, 0.7)
-      tv.confidence.should be_close(0.72, 0.01) # min(0.9, 0.8) * 0.9
+      tv.strength.should be_close(0.7, 1e-9)
+      tv.confidence.should be_close(0.8, 1e-9)
     end
 
     it "calculates fitness correctly" do
