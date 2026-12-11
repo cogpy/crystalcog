@@ -193,82 +193,8 @@ module PLN
     end
   end
 
-  # How much evidence stands behind a truth value, and how it carries
-  # through a formula.
-  #
-  # PLN's confidence is c = n/(n + k): n observations against a prior worth
-  # k. The weight w = c/(1 - c) = n/k is the evidence in units of the
-  # prior, and k drops out of everything below.
-  #
-  # - Two independent estimates of one thing add their weights (revision).
-  # - A conclusion drawn by a formula f from inputs x_i of weights w_i has
-  #   1/w = sum_i (df/dx_i)^2 / w_i: each input's uncertainty, taken as
-  #   1/w_i, reaches the conclusion as much as the conclusion leans on that
-  #   input. One input passed through unchanged keeps its weight; inputs a
-  #   product needs in full add like resistors in series, so the conclusion
-  #   is never surer than its weakest input; an input the conclusion
-  #   barely depends on barely matters.
-  # - An assumption is an input of weight 1, the prior's own: as likely
-  #   right as wrong.
-  # - No conclusion holds more evidence than its inputs bring together.
-  module Evidence
-    ASSUMED =    1.0
-    STEP    = 1.0e-6
-
-    def self.weight(tv : AtomSpace::TruthValue) : Float64
-      weight(tv.confidence)
-    end
-
-    def self.weight(confidence : Float64) : Float64
-      c = confidence.clamp(0.0, 1.0)
-      c >= 1.0 ? Float64::INFINITY : c / (1.0 - c)
-    end
-
-    def self.confidence(weight : Float64) : Float64
-      return 1.0 if weight.infinite?
-      return 0.0 unless weight > 0.0
-      (weight / (1.0 + weight)).clamp(0.0, 1.0)
-    end
-
-    # The weight of formula(values), from the weights of the values.
-    def self.propagate(values : Array(Float64), weights : Array(Float64), &formula : Array(Float64) -> Float64) : Float64
-      spread = 0.0
-      values.each_index do |i|
-        w = weights[i]
-        next if w.infinite?
-        rate = slope(values, i, formula)
-        next if rate == 0.0
-        return 0.0 unless w > 0.0
-        spread += rate * rate / w
-      end
-      total = weights.sum
-      spread > 0.0 ? Math.min(1.0 / spread, total) : total
-    end
-
-    # Strength and confidence of formula(values).
-    def self.conclude(values : Array(Float64), weights : Array(Float64), &formula : Array(Float64) -> Float64) : {Float64, Float64}
-      {formula.call(values).clamp(0.0, 1.0), confidence(propagate(values, weights, &formula))}
-    end
-
-    # The formula's rate of change in input i, by a central difference.
-    # Where the formula is held at a bound on one side (a strength of 1
-    # cannot rise), the side that still moves gives the rate.
-    private def self.slope(values : Array(Float64), i : Int32, formula : Array(Float64) -> Float64) : Float64
-      here = formula.call(values)
-      shifted = values.dup
-      shifted[i] = values[i] + STEP
-      up = formula.call(shifted)
-      shifted[i] = values[i] - STEP
-      down = formula.call(shifted)
-      if up == here
-        (here - down) / STEP
-      elsif down == here
-        (up - here) / STEP
-      else
-        (up - down) / (2.0 * STEP)
-      end
-    end
-  end
+  # How much evidence stands behind a truth value: see AtomSpace::Evidence.
+  alias Evidence = AtomSpace::Evidence
 
   # A per-iteration read view for the built-in inheritance rules. AtomSpace
   # exposes snapshot arrays and Link#outgoing returns a detached copy; this
@@ -1064,21 +990,8 @@ module PLN
   # The same, with the second truth value given as two numbers so that a
   # rule revising many conclusions need not build an object for each.
   def self.revise_truth_values(tv1 : AtomSpace::TruthValue, strength2 : Float64, confidence2 : Float64) : AtomSpace::SimpleTruthValue
-    w1 = Evidence.weight(tv1.confidence)
-    w2 = Evidence.weight(confidence2)
-    if w1.infinite? || w2.infinite?
-      strength = if w1.infinite? && w2.infinite?
-                   (tv1.strength + strength2) / 2.0
-                 else
-                   w1.infinite? ? tv1.strength : strength2
-                 end
-      return AtomSpace::SimpleTruthValue.new(strength.clamp(0.0, 1.0), 1.0)
-    end
-    total = w1 + w2
-    return AtomSpace::SimpleTruthValue.new(tv1.strength, tv1.confidence) unless total > 0.0
-
-    strength = (w1 * tv1.strength + w2 * strength2) / total
-    AtomSpace::SimpleTruthValue.new(strength.clamp(0.0, 1.0), Evidence.confidence(total))
+    strength, confidence = Evidence.revise(tv1.strength, tv1.confidence, strength2, confidence2)
+    AtomSpace::SimpleTruthValue.new(strength, confidence)
   end
 
   # PLN Reasoning Engine
