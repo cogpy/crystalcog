@@ -106,10 +106,10 @@ describe "URE forward chaining with the conjunction rule" do
     ])
     chainer.step_forward.should be_empty
 
-    # As strong as the weaker fact, and less sure than the less sure one.
+    # As strong as the weaker fact, and as sure as the evidence for it.
     weak = space.get_atoms_by_type(AtomSpace::AtomType::AND_LINK).find! { |atom| atom.as(AtomSpace::Link).outgoing.map { |part| said(part) } == ["likes(mary,john)", "tall(john)"] }
     weak.truth_value.strength.should be_close(0.6, 1e-9)
-    weak.truth_value.confidence.should be_close(0.45, 1e-9)
+    weak.truth_value.confidence.should be_close(0.5, 1e-9)
   end
 
   it "moves on to the pairs a new fact makes" do
@@ -174,7 +174,9 @@ describe "URE proof search for a conjunction" do
     space.contains?(proved).should be_true
     proved.as(AtomSpace::Link).outgoing.map { |part| said(part) }.should eq(["likes(john,mary)", "tall(john)"])
     proved.truth_value.strength.should be_close(0.9, 1e-9)
-    proved.truth_value.confidence.should be_close(0.72, 1e-9)
+    # Both parts are 0.9 true, so either could be the least true: each
+    # counts in full. Weights 4 and 4 (confidence 0.8) give 1/(1/4 + 1/4).
+    proved.truth_value.confidence.should be_close(AtomSpace::Evidence.confidence(2.0), 1e-9)
   end
 
   it "finds every way the parts fit together" do

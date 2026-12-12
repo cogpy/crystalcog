@@ -51,10 +51,11 @@ describe AtomSpace::AtomSpace do
       added1 = atomspace.add_atom(dog1)
       added2 = atomspace.add_atom(dog2)
 
-      # Truth values should be merged
+      # The evidence is pooled: weights 0.6/0.4 = 1.5 and 0.4/0.6 = 2/3 add
+      # to 13/6, and the strengths are averaged by weight.
       merged_tv = added2.truth_value
-      merged_tv.strength.should be_close(0.76, 0.01) # Weighted average
-      merged_tv.confidence.should eq(1.0)            # Sum capped at 1.0
+      merged_tv.strength.should be_close((1.5 * 0.8 + 2.0 / 3.0 * 0.7) / (13.0 / 6.0), 1e-12)
+      merged_tv.confidence.should be_close(13.0 / 19.0, 1e-12)
     end
   end
 

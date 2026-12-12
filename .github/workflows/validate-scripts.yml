@@ -84,6 +84,8 @@ jobs:
           bash -n scripts/e2e/run_logged.sh scripts/e2e/cogserver_load_test.sh scripts/e2e/test_e2e_harness.sh
           python3 scripts/e2e/test_nightly_workflow_contract.py
           python3 scripts/e2e/test_nightly_required_steps.py
+          python3 scripts/e2e/test_nightly_bootstrap.py
           python3 scripts/e2e/test_crystal_version_pins.py --self-test
           python3 scripts/e2e/test_crystal_version_pins.py
+          python3 scripts/validation/test_isolated_specs.py
           bash scripts/e2e/test_e2e_harness.sh
