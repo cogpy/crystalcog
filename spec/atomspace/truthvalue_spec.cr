@@ -41,9 +41,11 @@ describe AtomSpace::TruthValue do
 
       merged = tv1.merge(tv2)
 
-      # Weighted average: (0.8*0.6 + 0.7*0.4) / (0.6 + 0.4) = 0.76
-      merged.strength.should be_close(0.76, 0.01)
-      merged.confidence.should eq(1.0) # Capped at 1.0
+      # Evidence pools: the weights c/(1 - c) are 1.5 and 2/3, together
+      # 13/6, which is confidence 13/19. Two estimates neither of them sure
+      # make a surer one, not a certain one.
+      merged.strength.should be_close((1.5 * 0.8 + 2.0 / 3.0 * 0.7) / (13.0 / 6.0), 1e-12)
+      merged.confidence.should be_close(13.0 / 19.0, 1e-12)
     end
 
     it "converts to and from string" do
