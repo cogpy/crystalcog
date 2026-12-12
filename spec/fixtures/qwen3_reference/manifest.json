@@ -1,0 +1,129 @@
+{
+  "cases": [
+    {
+      "chunk_partitions": [
+        [
+          2,
+          2,
+          1
+        ],
+        [
+          1,
+          3,
+          1
+        ],
+        [
+          3,
+          2
+        ]
+      ],
+      "files": {
+        "config.json": {
+          "bytes": 608,
+          "sha256": "d6b76e5ba76e542215f47137083f3dee3d223faf0d1aff50d91e1236bcfbe871"
+        },
+        "logits.json": {
+          "bytes": 1329,
+          "sha256": "d22442a241e24aaed858aa64c72fbb2128d0e25655bc333de66e06ce427ee270"
+        },
+        "model.safetensors": {
+          "bytes": 4744,
+          "sha256": "60dcef09880a9152a56dbcf3c54410d614b95c5bb747e151e3cd220ad7b97374"
+        }
+      },
+      "hf_max_absolute_error": {
+        "chunked": 2.384185791015625e-07,
+        "incremental": 2.384185791015625e-07,
+        "prefix": 1.1920928955078125e-07
+      },
+      "id": "tied_mha",
+      "positions": 5,
+      "vocab_size": 9
+    },
+    {
+      "chunk_partitions": [
+        [
+          2,
+          2,
+          1
+        ],
+        [
+          1,
+          3,
+          1
+        ],
+        [
+          3,
+          2
+        ]
+      ],
+      "files": {
+        "config.json": {
+          "bytes": 611,
+          "sha256": "67d4e205e3743a4b893af351455c90338a88aed1d708104d01097f060b8d4ed3"
+        },
+        "logits.json": {
+          "bytes": 1622,
+          "sha256": "e82cd30e3abe712b85470cba7108e2352b30583fbc25af4aa81a797772e2aa91"
+        },
+        "model.safetensors": {
+          "bytes": 8000,
+          "sha256": "e13683ed969254d8bf836ad9816a8548763d95cad77cdd48122987887f3b8a8c"
+        }
+      },
+      "hf_max_absolute_error": {
+        "chunked": 2.086162567138672e-07,
+        "incremental": 2.086162567138672e-07,
+        "prefix": 2.086162567138672e-07
+      },
+      "id": "untied_asymmetric_gqa",
+      "positions": 5,
+      "vocab_size": 11
+    }
+  ],
+  "generator": {
+    "path": "scripts/generate_qwen3_reference.py",
+    "sha256": "97e18bda37067a710beb5f065a03d68e14d9533508c75ab51a4e523a13070a51",
+    "weight_recipe": "name-salted-dyadic-polynomial-v1"
+  },
+  "hf_self_check_tolerance": {
+    "absolute": 2e-06,
+    "relative": 1e-06
+  },
+  "reference": {
+    "attention_implementation": "eager",
+    "class": "transformers.Qwen3ForCausalLM",
+    "compute_dtype": "Float32",
+    "deterministic_algorithms": true,
+    "device": "cpu",
+    "mkldnn": false,
+    "offline": true,
+    "pretrained_weights": false,
+    "sources": {
+      "configuration_qwen3.py": {
+        "sha256": "87f0d17326c44f2dfe1bfc329faf9201ab4b19a89ad555da085b4cc81461b201",
+        "url": "https://raw.githubusercontent.com/huggingface/transformers/v4.51.3/src/transformers/models/qwen3/configuration_qwen3.py"
+      },
+      "modeling_qwen3.py": {
+        "sha256": "704c914530530a1acb0b443add1f520404e3ac2c28c0ab7e16f80f86cfe8ccb2",
+        "url": "https://raw.githubusercontent.com/huggingface/transformers/v4.51.3/src/transformers/models/qwen3/modeling_qwen3.py"
+      }
+    },
+    "storage_dtype": "BF16",
+    "threads": 1,
+    "tokenizer": false,
+    "training": false,
+    "versions": {
+      "numpy": "2.2.6",
+      "safetensors": "0.5.3",
+      "torch": "2.7.1",
+      "transformers": "4.51.3"
+    }
+  },
+  "schema_version": 1,
+  "tolerance": {
+    "absolute": 5e-05,
+    "relative": 1e-05,
+    "rule": "abs(actual - expected) <= absolute + relative * abs(expected)"
+  }
+}

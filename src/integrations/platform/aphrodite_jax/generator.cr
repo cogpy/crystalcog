@@ -95,8 +95,10 @@ module AphroditeJax
 
       # Reuse the KV cache for the longest shared prefix (minus one token,
       # so the last prompt token is always run to get fresh logits).
+      # Failed forwarding or an external rewind can shorten the initialized
+      # KV prefix while our cached token history still records an older tail.
       shared = 0
-      limit = Math.min(@cached.size, prompt_ids.size - 1)
+      limit = Math.min(@cached.size, Math.min(@model.initialized_length, prompt_ids.size - 1))
       while shared < limit && @cached[shared] == prompt_ids[shared]
         shared += 1
       end
