@@ -271,13 +271,15 @@ Two minor test failures in distributed storage edge cases:
 | PLN confidence as evidence: revision adds it, rules carry it through their formulas, assumptions weigh as the prior | `PLN::Evidence` in `src/pln/pln.cr`, [PLN-REASONING-MODULE.md](PLN-REASONING-MODULE.md) |
 | PLN modus ponens that reads P(B\|not A) from a link from (NotLink A) | `Formulas.modus_ponens_value` in `src/pln/pln.cr` |
 | PLN iterations that draw every conclusion of a premise when asked | `PLNEngine#conclusions_per_premise` in `src/pln/pln.cr` |
+| URE conclusions that hold the evidence of their premises, through each rule's strength formula, with no fixed confidence discounts | `AtomSpace::Evidence` in `src/atomspace/evidence.cr`, `src/ure/ure.cr`, [ADVANCED_REASONING_DOCUMENTATION.md](ADVANCED_REASONING_DOCUMENTATION.md#confidence-is-evidence) |
+| AtomSpace merging that pools the evidence of two truth values instead of adding confidences | `SimpleTruthValue#merge` in `src/atomspace/truthvalue.cr` |
 
 ### Still simplified
 
 | Area | State |
 |---|---|
 | PLN engine | Each input's uncertainty is taken as 1/w, the same at every strength, not the binomial s(1-s)/n, which vanishes at 0 and 1. Without a link from (NotLink A), modus ponens takes P(B\|not A) = 0.2, as an assumption. (A second derivation that shares part of its evidence with a conclusion is left out whole, and that is meant: a derivation needs all its premises, so the part that is not shared is not evidence on its own.) |
-| URE rules | Going forward the conjunction rule joins only two facts with an argument in common, and conjoins evaluations alone. The proof search is depth-first with a depth limit and a budget, not a best-first search over the inference tree. An antecedent that is written in an implication counts as a fact, because being in the AtomSpace is all a fact is. |
+| URE rules | Going forward the conjunction rule joins only two facts with an argument in common, and conjoins evaluations alone. The proof search is depth-first with a depth limit and a budget, not a best-first search over the inference tree. An antecedent that is written in an implication counts as a fact, because being in the AtomSpace is all a fact is. A conclusion drawn again from other premises is pooled with what it held, even where the two derivations share a premise, so that premise's evidence counts twice. |
 | Query language | Clauses are inheritance and subject-predicate-object triples. No path over a variable predicate (SPARQL has none either). A FILTER or BIND sees only what its own block matches. A computed value is a node beside the AtomSpace, not an atom in it. |
 | Pattern mining | Conjunctions join frequent single patterns on shared variables, two clauses by default. A variable is weighed evenly against the atoms that fill its place, whether an atom fills it once or a hundred times. |
 | Vision | Object detection expects flat-coloured shapes. Hierarchical JPEGs, arithmetic-coded lossless and 12-bit ones, and 12-bit progressive ones are refused. Samples of more than 8 bits are brought to 8. CMYK is converted without a colour profile. |
