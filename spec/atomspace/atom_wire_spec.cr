@@ -155,3 +155,142 @@ describe AtomSpace::AtomWire do
     end
   end
 end
+
+private def wire_edge_node(name = "cat", tv : AtomSpace::TruthValue = AtomSpace::SimpleTruthValue.new(0.9, 0.8))
+  AtomSpace::Node.new(AtomSpace::AtomType::CONCEPT_NODE, name, tv)
+end
+
+private def wire_edge_link
+  AtomSpace::Link.new(AtomSpace::AtomType::INHERITANCE_LINK,
+    [wire_edge_node, wire_edge_node("animal")] of AtomSpace::Atom,
+    AtomSpace::SimpleTruthValue.new(0.7, 0.6))
+end
+
+describe AtomSpace::AtomWire do
+  describe "wire edge cases" do
+    it "allows the writer to be embedded in another JSON document" do
+      data = JSON.parse(JSON.build do |json|
+        json.object do
+          json.field "atom" { AtomSpace::AtomWire.write(json, wire_edge_node) }
+        end
+      end)
+      data["atom"].should eq(wire(wire_edge_node))
+    end
+
+    it "escapes quotes, newlines and Unicode in node names" do
+      name = "a \"quoted\"\n猫"
+      data = wire(wire_edge_node(name))
+      data["name"].as_s.should eq(name)
+      AtomSpace::AtomWire.read(data).name.should eq(name)
+    end
+
+    it "round-trips explicit count evidence without losing the count" do
+      tv = AtomSpace::CountTruthValue.new(0.5, 0.6, 7.0)
+      data = wire(wire_edge_node(tv: tv))
+      data["truth_value"]["count"].as_f.should eq(7.0)
+      restored = AtomSpace::AtomWire.read(data).truth_value.as(AtomSpace::CountTruthValue)
+      restored.strength.should eq(0.5)
+      restored.confidence.should eq(0.6)
+      restored.count.should eq(7.0)
+    end
+
+    it "round-trips indefinite lower and upper bounds explicitly" do
+      tv = AtomSpace::IndefiniteTruthValue.new(0.2, 0.8, 0.6)
+      restored = AtomSpace::AtomWire.read(wire(wire_edge_node(tv: tv))).truth_value.as(AtomSpace::IndefiniteTruthValue)
+      restored.lower.should eq(0.2)
+      restored.upper.should eq(0.8)
+      restored.confidence.should eq(0.6)
+    end
+
+    it "round-trips fuzzy uncertainty explicitly" do
+      tv = AtomSpace::FuzzyTruthValue.new(0.4, 0.5, 0.3)
+      restored = AtomSpace::AtomWire.read(wire(wire_edge_node(tv: tv))).truth_value.as(AtomSpace::FuzzyTruthValue)
+      restored.strength.should eq(0.4)
+      restored.confidence.should eq(0.5)
+      restored.uncertainty.should eq(0.3)
+    end
+
+    it "defaults an explicitly null truth value" do
+      data = JSON.parse(%({"type":"CONCEPT_NODE","name":"dog","truth_value":null}))
+      AtomSpace::AtomWire.read(data).truth_value.should eq(AtomSpace::TruthValue::DEFAULT_TV)
+    end
+
+    it "propagates the resolver through nested links" do
+      known = wire_edge_node
+      data = JSON.parse(%({"type":"LIST_LINK","outgoing":[{"type":"LIST_LINK","outgoing":[#{known.handle}]}]}))
+      atom = AtomSpace::AtomWire.read(data) { |handle| handle == known.handle ? known : nil }
+      atom.outgoing[0].outgoing[0].should be(known)
+    end
+
+    it "rejects a handle the supplied resolver cannot find" do
+      data = JSON.parse(%({"type":"LIST_LINK","outgoing":[42]}))
+      expect_raises(ArgumentError, "Unknown outgoing handle: 42") do
+        AtomSpace::AtomWire.read(data) { |_handle| nil.as(AtomSpace::Atom?) }
+      end
+    end
+  end
+
+  describe "content address edge cases" do
+    it "uses UTF-8 byte length rather than character count" do
+      # Enum interpolation uses AtomType#to_s(IO), without underscores.
+      expected = Digest::SHA256.hexdigest("N:CONCEPTNODE:3:猫")[0, 32]
+      AtomSpace::AtomWire.address(wire_edge_node("猫")).should eq(expected)
+    end
+
+    it "keeps content addresses independent of truth values" do
+      first = wire_edge_node
+      second = wire_edge_node(tv: AtomSpace::SimpleTruthValue.new(0.1, 0.2))
+      first.handle.should_not eq(second.handle)
+      first.truth_value.should_not eq(second.truth_value)
+      AtomSpace::AtomWire.address(first).should eq(AtomSpace::AtomWire.address(second))
+    end
+
+    it "hashes links over independently computed child addresses" do
+      cat = Digest::SHA256.hexdigest("N:CONCEPTNODE:3:cat")[0, 32]
+      animal = Digest::SHA256.hexdigest("N:CONCEPTNODE:6:animal")[0, 32]
+      expected = Digest::SHA256.hexdigest("L:INHERITANCELINK:#{cat},#{animal}")[0, 32]
+      AtomSpace::AtomWire.address(wire_edge_link).should eq(expected)
+    end
+
+    it "gives a round-tripped nested graph with repeated children the same address" do
+      child = wire_edge_link
+      original = AtomSpace::Link.new(AtomSpace::AtomType::LIST_LINK, [child, child] of AtomSpace::Atom)
+      restored = AtomSpace::AtomWire.read(wire(original))
+      AtomSpace::AtomWire.address(restored).should eq(AtomSpace::AtomWire.address(original))
+    end
+
+    it "matches a fixed independent big-endian hash-ring vector" do
+      # SHA-256("cat") starts 77af778b51abd4a3.
+      AtomSpace::AtomWire.ring_position("cat").should eq(0x77af778b51abd4a3_u64)
+    end
+  end
+
+  describe "intern merge and replacement" do
+    it "pools differing truth values by default instead of replacing them" do
+      space = AtomSpace::AtomSpace.new
+      original_tv = AtomSpace::SimpleTruthValue.new(0.1, 0.1)
+      incoming = wire_edge_node
+      before = space.add_node(AtomSpace::AtomType::CONCEPT_NODE, "cat", original_tv)
+      expected = original_tv.merge(incoming.truth_value)
+      added = AtomSpace::AtomWire.intern(incoming, space)
+      added.should be(before)
+      added.truth_value.should eq(expected)
+      added.truth_value.should_not eq(incoming.truth_value)
+      space.size.should eq(1)
+    end
+
+    it "replaces both link and child truth values when requested" do
+      space = AtomSpace::AtomSpace.new
+      old_tv = AtomSpace::SimpleTruthValue.new(0.1, 0.1)
+      cat = space.add_node(AtomSpace::AtomType::CONCEPT_NODE, "cat", old_tv)
+      animal = space.add_node(AtomSpace::AtomType::CONCEPT_NODE, "animal", old_tv)
+      existing = space.add_link(AtomSpace::AtomType::INHERITANCE_LINK, [cat, animal] of AtomSpace::Atom, old_tv)
+      incoming = wire_edge_link
+      replaced = AtomSpace::AtomWire.intern(incoming, space, replace: true)
+      replaced.should be(existing)
+      replaced.truth_value.should eq(incoming.truth_value)
+      replaced.outgoing.map(&.truth_value).should eq(incoming.outgoing.map(&.truth_value))
+      space.size.should eq(3)
+    end
+  end
+end
