@@ -143,9 +143,9 @@ Enhanced meta-cognitive reflection using PLN reasoning.
 
 ### Confidence is evidence
 
-A confidence is read as evidence. PLN's `c = n/(n + k)` counts `n` observations against a prior worth `k`; `PLN::Evidence` works with the weight `w = c/(1 - c) = n/k`, the evidence in units of the prior, so `k` never has to be chosen.
+A confidence is read as evidence. PLN's `c = n/(n + k)` counts `n` observations against a prior worth `k`; `PLN::Evidence` (the AtomSpace's `AtomSpace::Evidence`, which the URE and the AtomSpace's own merging use too) works with the weight `w = c/(1 - c) = n/k`, the evidence in units of the prior, so `k` never has to be chosen.
 
-- **Revision adds weights.** Two independent estimates of one thing give `w = w1 + w2`, and the strength is their mean weighted by `w1` and `w2`. Two estimates at confidence 0.5 give 2/3. A certain estimate (confidence 1) outweighs every uncertain one; two certain ones are averaged.
+- **Revision adds weights.** Two independent estimates of one thing give `w = w1 + w2`, and the strength is their mean weighted by `w1` and `w2`. Two estimates at confidence 0.5 give 2/3. A certain estimate (confidence 1) outweighs every uncertain one; two certain ones are averaged. The AtomSpace merges the truth values of an atom added twice the same way.
 - **A rule's conclusion gets the weight its inputs give it.** For a conclusion `f(x_1, ..., x_m)` from inputs of weights `w_i`, `1/w = sum (df/dx_i)^2 / w_i`. Each input's uncertainty, taken as `1/w_i`, reaches the conclusion as far as the conclusion leans on that input. One input passed through unchanged keeps its weight. Inputs a product needs in full add like resistors in series. An input the conclusion barely depends on barely counts. The rates are taken by central differences on the strength formula itself; where the formula is held at 0 or 1 on one side, the side that still moves gives the rate.
 - **What a formula reads is an input.** That means its premise links, and also the term probabilities it uses, each with its own weight.
 - **An assumption is an input of weight 1**, the prior's own: as likely right as wrong. These are the assumptions:

@@ -84,7 +84,9 @@ describe URE::PatternRule do
       [space.get_nodes_by_name("grandparent").first, space.find_link(AtomSpace::AtomType::LIST_LINK,
         [space.get_nodes_by_name("ann").first, space.get_nodes_by_name("cy").first]).not_nil!]))
     conclusion.truth_value.strength.should be_close(0.81, 1e-12)
-    conclusion.truth_value.confidence.should be_close(0.8 * 0.8 * 0.9, 1e-12)
+    # Each parent link (0.9, 0.8) carries weight 4, and the product leans on
+    # each by the other's 0.9: 1/w = 2 * 0.81/4.
+    conclusion.truth_value.confidence.should be_close(AtomSpace::Evidence.confidence(4.0 / 1.62), 1e-9)
 
     # The middle person has to be the same; the order matters.
     rule.apply([ann_bob, cy_dee], space).should be_nil
@@ -209,7 +211,7 @@ describe "URE backward chaining with pattern rules" do
     atom, bindings = proofs.first
     bindings.should be_empty
     atom.should be(space.get_atoms_by_type(AtomSpace::AtomType::EVALUATION_LINK).find! { |link| link.outgoing[0].name == "grandparent" })
-    atom.truth_value.confidence.should be_close(0.8 * 0.8 * 0.9, 1e-12)
+    atom.truth_value.confidence.should be_close(AtomSpace::Evidence.confidence(4.0 / 1.62), 1e-9)
     # Only what the goal needed was concluded: bob is dee's grandparent too.
     pairs(space, "grandparent").should eq([{"ann", "cy"}])
     space.size.should eq(before + 3) # the predicate, the list and the link

@@ -126,7 +126,7 @@ chainer.prove(relation.call("grandparent", x, z)).each do |(atom, bindings)|
 end
 ```
 
-- **Truth value**: without a block the strengths and confidences of the premises are multiplied and the confidence loses a tenth. A block takes the premises' truth values and returns the conclusion's.
+- **Truth value**: without a block the strengths of the premises are multiplied, and the conclusion holds the evidence the premises give that product (see below). A block takes the premises' truth values and returns the conclusion's; `AtomSpace::Evidence.derive(values) { |s| ... }` gives the evidence of any strength formula.
 - **Forward**: `ForwardChainer` offers such a rule only the atoms that fit its premises together. They are found by unification, starting from the links a part already bound is in, and each application is made once, so running more steps does not pile up confidence.
 - **Backward**: `BackwardChainer#prove(goal)` works back from a goal that may contain variables. A rule is tried when its conclusion unifies with the goal, and its premises become goals in turn. It returns each atom proved with the values of the goal's variables, and adds what it concludes on the way to the AtomSpace. Depth is limited by `max_depth`.
   - A goal without variables that is in the AtomSpace is its own proof; nothing is searched.
@@ -137,6 +137,16 @@ end
   - `ConjunctionRule` proves a conjunction by proving its parts in order, each with what the ones before it settled. `(And (likes $x Mary) (tall $x))` asks who likes Mary and then whether each of them is tall, and the parts may need other rules.
 - `do_chain` proves its target this way first. `variable_fulfillment_query(pattern, derive: true)` does the same for a pattern before listing its groundings.
 - A rule written as a class can declare shapes too, by defining `premise_patterns` and `conclusion_pattern`; `InheritanceTransitivityRule` and `EvaluationTransitivityRule` do. A rule whose premises have no single shape can define `find_applications(atomspace, limit, accept)` and look for them its own way: `ModusPonensRule` goes from each implication to its antecedent, or for an implication between patterns to the facts the antecedent fits. `ConjunctionRule` pairs two facts that speak of a common atom: evaluations with an argument in common, found through that argument's incoming set. Each pair is found once, the fact made earlier first, so one `AndLink` is drawn for it and the next step moves on to pairs not yet tried. Facts with nothing in common are not joined going forward; `apply` still joins whatever it is given. A rule that does none of this is offered pairs of atoms of its premise types, as before.
+
+### Confidence is evidence
+
+The URE reads confidence the way PLN does (see [PLN-REASONING-MODULE.md](PLN-REASONING-MODULE.md#confidence-is-evidence)), with `AtomSpace::Evidence`. A confidence `c` is the weight `w = c/(1 - c)`. A conclusion drawn by a strength formula `f` from premises of weights `w_i` has `1/w = sum (df/ds_i)^2 / w_i`, and never more than `sum w_i`. No rule takes off a fixed share of confidence.
+
+- `ConjunctionRule` and `ModusPonensRule` give the strength of the weaker premise, and so its evidence: the other premise could move a little without changing the conclusion. When the premises are equally strong, either could be the weaker, and each counts in full.
+- `InheritanceTransitivityRule`, `EvaluationTransitivityRule` and pattern rules without a block multiply strengths. A chain of links at strength 1 adds them in series: two links at confidence 0.9 (weight 9) give weight 4.5, and a third gives 3.
+- Premises that are certain give a certain conclusion.
+- `truth_value_fulfillment_query(target)` answers with the truth value of the AtomSpace's atom for the target, which holds what the rules concluded. For a target with variables, the instance with the most evidence answers; its instances are different claims and are not pooled.
+- When the AtomSpace is given an atom it has already, the two truth values pool their evidence: weights add and strengths are averaged by weight. Two estimates at confidence 0.5 make one at 2/3, not a certain one. An estimate with no evidence leaves the other as it was.
 
 ### Mixed Inference Strategies
 ```crystal
