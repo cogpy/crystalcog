@@ -2,6 +2,40 @@
 
 This directory contains validation scripts for testing and verifying CrystalCog components.
 
+## Isolated entrypoint specs
+
+The full suite can hide missing `require` statements by loading another spec
+first. `scripts/run_isolated_specs.py` discovers every
+`spec/**/*_main_spec.cr` and runs each with exactly one spec path in a separate
+Crystal process. It requires the same locked shards, native libraries and
+Crystal 1.20.1 as the existing Verify gate; it does not preload a shared helper
+or disable a storage backend.
+
+```bash
+# From the repository root, after shards install --frozen
+python3 scripts/run_isolated_specs.py --timeout 180
+
+# Orchestration/workflow regressions only; no Crystal compilation
+python3 -m pip install 'PyYAML==6.0.2'
+python3 scripts/validation/test_isolated_specs.py
+```
+
+Empty discovery, compilation/spec errors, missing Crystal and per-file timeouts
+all fail the runner. Later files still run after an earlier failure. Timeouts
+kill the entire process group, including group-inheriting compiler children;
+this is not containment for subprocesses that deliberately detach. Console output
+identifies each file; stdout/stderr logs and `summary.json` are written under
+`isolated-spec-results/`. The default root is the runner's own repository, so
+it also works from another current directory. `--root` and `--log-dir` permit
+fixture repositories and separate diagnostic destinations.
+
+CrystalCog Verify runs this as an unconditional PR job, independent of the
+existing full-suite/build/smoke job, and uploads diagnostics even on failure.
+The 35-minute job budget leaves setup margin beyond the ten current targets'
+180-second per-file limits; revisit the budget if discovery grows. The stub
+harness checks invocation, error/timeout propagation and workflow wiring, not
+whether real Crystal source compiles. Validate Scripts runs that harness.
+
 ## Available Scripts
 
 ### `test_cogserver_integration.sh` - CogServer Network API Integration Test
