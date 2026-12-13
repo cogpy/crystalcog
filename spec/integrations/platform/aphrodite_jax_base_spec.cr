@@ -3,6 +3,7 @@ require "file_utils"
 require "http/client"
 require "../../../src/integrations/platform/aphrodite_jax_server"
 require "./support/tiny_qwen3"
+require "./support/qwen3_real_reference"
 
 private def tiny_dir : String
   TinyQwen3.write(File.tempname("tiny-qwen3"))
@@ -169,14 +170,37 @@ describe AphroditeJax::Server do
 end
 
 # Real-weights check against an independent reference implementation:
-# set QWEN3_MODEL_DIR to a Qwen/Qwen3-0.6B snapshot to run it.
+# QWEN3_MODEL_DIR explicitly selects the pinned snapshot documented in
+# spec/fixtures/qwen3_real_reference/README.md, not an arbitrary revision.
 describe "AphroditeJax with Qwen3-0.6B weights" do
   if dir = ENV["QWEN3_MODEL_DIR"]?
-    it "matches reference logits for <|im_start|>user\\nHello world" do
-      logits = AphroditeJax::Qwen3.load(dir, 16).forward([151644, 872, 198, 9707, 1879], 0)
+    it "matches reference logits for <|im_start|>user\\nHello world and chunked append through the direct constructor" do
+      Qwen3RealReference.validate_model_dir(dir)
+      config = AphroditeJax::Qwen3Config.new(JSON.parse(File.read(File.join(dir, "config.json"))))
+      model = AphroditeJax::Qwen3.new(config, AphroditeJax::TensorSet.new(dir), 12)
+      model.max_len.should eq(12)
+      logits = model.forward(Qwen3RealReference::PROMPT, 0)
+      Qwen3RealReference.check(logits, "prompt5", :direct_chunked)
       top = (0...logits.size).to_a.sort_by { |i| -logits[i] }.first(5)
       top.should eq([198, 0, 4894, 11, 304])
       logits[198].should be_close(15.221, 0.01)
+      appended = model.forward(Qwen3RealReference::CONTINUATION[5, 7], 5)
+      Qwen3RealReference.check(appended, "continuation12", :direct_chunked)
+
+      # Change the old suffix before restoring the pinned prefix and continuation.
+      model.initialized_length.should eq(12)
+      model.forward(Array(Int32).new(7, Qwen3RealReference::PROMPT.last), 5)
+      model.initialized_length.should eq(12)
+      rewound = model.forward([Qwen3RealReference::PROMPT.last], 4)
+      Qwen3RealReference.check(rewound, "prompt5", :direct_rewind)
+      model.initialized_length.should eq(5)
+      saved_logits = rewound.to_a
+      expect_raises(ArgumentError, /initialized KV prefix length 5/) { model.forward([Qwen3RealReference::CONTINUATION.last], 11) }
+      model.initialized_length.should eq(5)
+      rewound.to_a.should eq(saved_logits)
+      restored = model.forward(Qwen3RealReference::CONTINUATION[5, 7], 5)
+      Qwen3RealReference.check(restored, "continuation12", :direct_rewind)
+      model.initialized_length.should eq(12)
     end
   else
     pending "set QWEN3_MODEL_DIR to check real Qwen3-0.6B logits"

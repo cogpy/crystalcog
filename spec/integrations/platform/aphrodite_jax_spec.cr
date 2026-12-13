@@ -3,6 +3,7 @@ require "file_utils"
 require "http/client"
 require "../../../src/integrations/platform/aphrodite_jax_server"
 require "./support/tiny_qwen3"
+require "./support/qwen3_real_reference"
 
 private def tiny_dir : String
   TinyQwen3.write(File.tempname("tiny-qwen3"))
@@ -196,23 +197,47 @@ describe AphroditeJax::Server do
 end
 
 # Real-weights check against an independent reference implementation:
-# set QWEN3_MODEL_DIR to a Qwen/Qwen3-0.6B snapshot to run it.
+# QWEN3_MODEL_DIR explicitly selects the pinned snapshot documented in
+# spec/fixtures/qwen3_real_reference/README.md, not an arbitrary revision.
 describe "AphroditeJax with Qwen3-0.6B weights" do
   if dir = ENV["QWEN3_MODEL_DIR"]?
     it "matches reference logits for <|im_start|>user\\nHello world" do
-      logits = AphroditeJax::Qwen3.load(dir, 16).forward([151644, 872, 198, 9707, 1879], 0)
+      Qwen3RealReference.validate_model_dir(dir)
+      logits = AphroditeJax::Qwen3.load(dir, 16).forward(Qwen3RealReference::PROMPT, 0)
+      Qwen3RealReference.check(logits, "prompt5", :load_batch)
       top = (0...logits.size).to_a.sort_by { |i| -logits[i] }.first(5)
       top.should eq([198, 0, 4894, 11, 304])
       logits[198].should be_close(15.221, 0.01)
     end
 
     it "gives the same real-weight logits for a prompt batch as token by token" do
-      toks = [151644, 872, 198, 9707, 1879, 0, 3555, 374, 279, 6722, 315, 9625]
+      Qwen3RealReference.validate_model_dir(dir)
+      toks = Qwen3RealReference::CONTINUATION
       batch = AphroditeJax::Qwen3.load(dir, 16).forward(toks, 0)
+      Qwen3RealReference.check(batch, "continuation12", :load_batch)
       model = AphroditeJax::Qwen3.load(dir, 16)
       step = Slice(Float32).new(0)
-      toks.each_with_index { |tok, i| step = model.forward([tok], i) }
+      toks.each_with_index do |tok, i|
+        step = model.forward([tok], i)
+        Qwen3RealReference.check(step, "prompt5", :load_incremental) if i == 4
+      end
+      Qwen3RealReference.check(step, "continuation12", :load_incremental)
       (0...step.size).max_of { |i| (step[i] - batch[i]).abs }.should be < 0.02
+
+      # Change the old suffix before restoring the pinned prefix and continuation.
+      model.initialized_length.should eq(12)
+      model.forward(Array(Int32).new(7, Qwen3RealReference::PROMPT.last), 5)
+      model.initialized_length.should eq(12)
+      rewound = model.forward([Qwen3RealReference::PROMPT.last], 4)
+      Qwen3RealReference.check(rewound, "prompt5", :load_rewind)
+      model.initialized_length.should eq(5)
+      saved_logits = rewound.to_a
+      expect_raises(ArgumentError, /initialized KV prefix length 5/) { model.forward([toks.last], 11) }
+      model.initialized_length.should eq(5)
+      rewound.to_a.should eq(saved_logits)
+      restored = model.forward(toks[5, 7], 5)
+      Qwen3RealReference.check(restored, "continuation12", :load_rewind)
+      model.initialized_length.should eq(12)
     end
   else
     pending "set QWEN3_MODEL_DIR to check real Qwen3-0.6B logits"

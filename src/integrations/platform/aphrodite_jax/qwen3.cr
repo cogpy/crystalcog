@@ -24,19 +24,61 @@ module AphroditeJax
     def initialize(json : JSON::Any)
       type = json["model_type"]?.try(&.as_s?)
       raise ArgumentError.new("unsupported model_type #{type.inspect}; only qwen3 is implemented") unless type == "qwen3"
-      @hidden = json["hidden_size"].as_i
-      @layers = json["num_hidden_layers"].as_i
-      @heads = json["num_attention_heads"].as_i
-      @kv_heads = json["num_key_value_heads"]?.try(&.as_i?) || @heads
-      @head_dim = json["head_dim"]?.try(&.as_i?) || @hidden // @heads
-      @intermediate = json["intermediate_size"].as_i
-      @vocab = json["vocab_size"].as_i
-      @rope_theta = json["rope_theta"]?.try { |v| v.as_f? || v.as_i64?.try(&.to_f) } || 10000.0
-      @eps = (json["rms_norm_eps"]?.try(&.as_f?) || 1e-6).to_f32
+      @hidden = positive_dimension(json, "hidden_size")
+      @layers = positive_dimension(json, "num_hidden_layers")
+      @heads = positive_dimension(json, "num_attention_heads")
+      @kv_heads = positive_dimension(json, "num_key_value_heads", @heads)
+      @head_dim = if json.as_h.has_key?("head_dim")
+                    positive_dimension(json, "head_dim")
+                  else
+                    unless @hidden % @heads == 0
+                      raise ArgumentError.new("head_dim: hidden_size must be divisible by num_attention_heads when head_dim is omitted")
+                    end
+                    @hidden // @heads
+                  end
+      unless @head_dim.even?
+        raise ArgumentError.new("head_dim: must be even for rotate-half RoPE, got #{@head_dim}")
+      end
+      unless @heads % @kv_heads == 0
+        raise ArgumentError.new("num_key_value_heads: must divide num_attention_heads (#{@heads}), got #{@kv_heads}")
+      end
+      @intermediate = positive_dimension(json, "intermediate_size")
+      @vocab = positive_dimension(json, "vocab_size")
+      @rope_theta = positive_finite_number(json, "rope_theta", 10000.0)
+      epsilon = positive_finite_number(json, "rms_norm_eps", 1e-6)
+      if epsilon > Float32::MAX
+        raise ArgumentError.new("rms_norm_eps: must remain positive and finite as Float32")
+      end
+      @eps = epsilon.to_f32
+      unless @eps.finite? && @eps > 0
+        raise ArgumentError.new("rms_norm_eps: must remain positive and finite as Float32")
+      end
       @tie_embeddings = json["tie_word_embeddings"]?.try(&.as_bool?) || false
       eos = json["eos_token_id"]?
       @eos_ids = eos.try(&.as_a?).try(&.map(&.as_i)) || eos.try(&.as_i?).try { |i| [i] } || [] of Int32
       @bos_id = json["bos_token_id"]?.try(&.as_i?)
+    end
+
+    # Defaults apply only to omitted fields, never explicit null/wrong types.
+    private def positive_dimension(json : JSON::Any, key : String, default : Int32? = nil) : Int32
+      unless value = json[key]?
+        return default if default
+        raise ArgumentError.new("#{key}: missing required positive Int32 integer")
+      end
+      number = value.as_i64?
+      unless number && 0 < number <= Int32::MAX
+        raise ArgumentError.new("#{key}: expected a positive Int32 integer, got #{value.inspect}")
+      end
+      number.to_i32
+    end
+
+    private def positive_finite_number(json : JSON::Any, key : String, default : Float64) : Float64
+      return default unless value = json[key]?
+      number = value.as_f?
+      unless number && number.finite? && number > 0
+        raise ArgumentError.new("#{key}: expected a positive finite number, got #{value.inspect}")
+      end
+      number
     end
   end
 
@@ -72,6 +114,8 @@ module AphroditeJax
 
     getter config : Qwen3Config
     getter max_len : Int32
+    # Only this contiguous KV prefix is reusable; a rewrite discards its tail.
+    getter initialized_length : Int32 = 0
     @embed : Slice(UInt16)
     @lm_head : Slice(UInt16)
     @final_norm : Slice(Float32)
@@ -83,12 +127,15 @@ module AphroditeJax
     @buffers : Buffers? = nil
 
     def self.load(dir : String, max_len : Int32 = 2048) : Qwen3
+      raise ArgumentError.new("max_len: must be positive, got #{max_len}") unless max_len > 0
       config = Qwen3Config.new(JSON.parse(File.read(File.join(dir, "config.json"))))
       new(config, TensorSet.new(dir), max_len)
     end
 
     def initialize(@config : Qwen3Config, tensors : TensorSet, @max_len : Int32)
+      raise ArgumentError.new("max_len: must be positive, got #{@max_len}") unless @max_len > 0
       c = @config
+      validate_tensor_shapes(c, tensors)
       @embed = tensors.bf16("model.embed_tokens.weight")
       @lm_head = tensors.has?("lm_head.weight") ? tensors.bf16("lm_head.weight") : @embed
       @final_norm = tensors.f32("model.norm.weight")
@@ -101,13 +148,70 @@ module AphroditeJax
       @inv_freq = (0...half).map { |i| 1.0 / (c.rope_theta ** (2.0 * i / c.head_dim)) }
     end
 
+    # Kernel dimensions come from config, not the file's flat payload length.
+    # Validate every tensor's metadata before reading any weights or allocating
+    # caches, including when callers construct Qwen3 directly rather than load.
+    private def validate_tensor_shapes(c : Qwen3Config, tensors : TensorSet)
+      d = c.hidden.to_i64
+      q = c.heads.to_i64 * c.head_dim
+      kv = c.kv_heads.to_i64 * c.head_dim
+      m = c.intermediate.to_i64
+      v = c.vocab.to_i64
+      hd = c.head_dim.to_i64
+      require_tensor_shape(tensors, "model.embed_tokens.weight", [v, d])
+      require_tensor_shape(tensors, "model.norm.weight", [d])
+      # Only explicitly tied models may reuse embeddings for a missing head.
+      if tensors.has?("lm_head.weight") || !c.tie_embeddings
+        require_tensor_shape(tensors, "lm_head.weight", [v, d])
+      end
+      c.layers.times do |i|
+        p = "model.layers.#{i}."
+        require_tensor_shape(tensors, "#{p}input_layernorm.weight", [d])
+        require_tensor_shape(tensors, "#{p}post_attention_layernorm.weight", [d])
+        require_tensor_shape(tensors, "#{p}self_attn.q_norm.weight", [hd])
+        require_tensor_shape(tensors, "#{p}self_attn.k_norm.weight", [hd])
+        require_tensor_shape(tensors, "#{p}self_attn.q_proj.weight", [q, d])
+        require_tensor_shape(tensors, "#{p}self_attn.k_proj.weight", [kv, d])
+        require_tensor_shape(tensors, "#{p}self_attn.v_proj.weight", [kv, d])
+        require_tensor_shape(tensors, "#{p}self_attn.o_proj.weight", [d, q])
+        require_tensor_shape(tensors, "#{p}mlp.gate_proj.weight", [m, d])
+        require_tensor_shape(tensors, "#{p}mlp.up_proj.weight", [m, d])
+        require_tensor_shape(tensors, "#{p}mlp.down_proj.weight", [d, m])
+      end
+    end
+
+    private def require_tensor_shape(tensors : TensorSet, name : String, expected : Array(Int64))
+      unless tensors.has?(name)
+        raise ArgumentError.new("#{name}: missing required tensor; expected shape #{expected.inspect}")
+      end
+      actual = tensors.shape(name)
+      unless actual == expected
+        raise ArgumentError.new("#{name}: expected shape #{expected.inspect}, got #{actual.inspect}")
+      end
+    end
+
     # Run `tokens` at positions start_pos... through the model, filling the
     # KV cache, and return the logits of the last token. The returned slice
     # is reused: it is valid until the next call.
+    # Rewinds within the initialized prefix are supported, but gaps are not.
     def forward(tokens : Array(Int32), start_pos : Int32) : Slice(Float32)
       c = @config
+      # Reject the complete request before activation allocation or cache writes.
+      raise ArgumentError.new("tokens: must not be empty") if tokens.empty?
+      raise ArgumentError.new("start_pos: must be non-negative, got #{start_pos}") if start_pos < 0
       n = tokens.size
-      raise ArgumentError.new("context length #{start_pos + n} exceeds #{@max_len}") if start_pos + n > @max_len
+      context_end = start_pos.to_i64 + n
+      raise ArgumentError.new("context length #{context_end} exceeds #{@max_len}") if context_end > @max_len
+      context_len = context_end.to_i32 # Bounded by the positive Int32 capacity.
+      tokens.each do |tok|
+        raise ArgumentError.new("token id #{tok} out of range") unless 0 <= tok < c.vocab
+      end
+      if start_pos > @initialized_length
+        raise ArgumentError.new("start_pos #{start_pos} exceeds initialized KV prefix length #{@initialized_length}")
+      end
+      # An unexpected inference failure must not leave an old suffix reusable.
+      # Positions before start_pos remain valid even if this call writes partly.
+      @initialized_length = start_pos
       d = c.hidden
       q_dim = c.heads * c.head_dim
       kv_dim = c.kv_heads * c.head_dim
@@ -118,7 +222,6 @@ module AphroditeJax
       buf = buffers(n)
       x = buf.x[0, n * d]
       tokens.each_with_index do |tok, t|
-        raise ArgumentError.new("token id #{tok} out of range") unless 0 <= tok < c.vocab
         row = @embed.to_unsafe + tok.to_i64 * d
         d.times { |i| x[t * d + i] = AphroditeJax.bf16_to_f32(row[i]) }
       end
@@ -158,9 +261,9 @@ module AphroditeJax
         end
 
         # Causal attention over the cache (positions 0..pos), heads in parallel.
-        Kernels.parallel_for(c.heads, n * (start_pos + n) >= 4096 ? 2 : Int32::MAX) do |h0, h1|
-          Kernels.scratch(start_pos + n) do |sp|
-            scores = Slice.new(sp, start_pos + n)
+        Kernels.parallel_for(c.heads, n.to_i64 * context_len >= 4096 ? 2 : Int32::MAX) do |h0, h1|
+          Kernels.scratch(context_len) do |sp|
+            scores = Slice.new(sp, context_len)
             n.times do |t|
               pos = start_pos + t
               (h0...h1).each do |hh|
@@ -196,6 +299,7 @@ module AphroditeJax
       last = buf.h[0, d]
       Kernels.rmsnorm(last, x[(n - 1) * d, d], @final_norm, c.eps)
       Kernels.matmul(@logits, last, @lm_head, 1, c.vocab, d)
+      @initialized_length = context_len
       @logits
     end
 

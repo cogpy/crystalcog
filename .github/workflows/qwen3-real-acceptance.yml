@@ -1,0 +1,78 @@
+{
+  "name": "Manual pinned Qwen3 real acceptance",
+  "on": {
+    "workflow_dispatch": {
+      "inputs": {
+        "confirm_download": {
+          "description": "Explicitly allow a public pinned 1.5 GB model download and bounded CPU acceptance run",
+          "required": true,
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "permissions": {
+    "contents": "read"
+  },
+  "env": {
+    "FORCE_JAVASCRIPT_ACTIONS_TO_NODE24": "true",
+    "CRYSTAL_WORKERS": "2",
+    "NO_COLOR": "1"
+  },
+  "jobs": {
+    "real-acceptance": {
+      "if": "github.event_name == 'workflow_dispatch' && inputs.confirm_download == true",
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 40,
+      "defaults": {
+        "run": {
+          "shell": "bash -euo pipefail {0}"
+        }
+      },
+      "steps": [
+        {
+          "name": "Checkout tested revision without persistent credentials",
+          "uses": "actions/checkout@v4",
+          "with": {
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "Install Crystal 1.20.1",
+          "uses": "crystal-lang/install-crystal@v1",
+          "with": {
+            "crystal": "1.20.1"
+          }
+        },
+        {
+          "name": "Install native dependencies",
+          "run": "sudo apt-get update\nsudo apt-get install -y --no-install-recommends build-essential pkg-config libevent-dev libssl-dev libsqlite3-dev libpq-dev librocksdb-dev\n"
+        },
+        {
+          "name": "Install locked shards",
+          "run": "shards install --frozen --jobs=2\ngit diff --exit-code -- shard.lock\n"
+        },
+        {
+          "name": "Offline orchestration and workflow contracts (not numerics)",
+          "run": "python3 -B -m unittest discover -s scripts/tests -p 'test_qwen3_real_acceptance.py' -v\n"
+        },
+        {
+          "name": "Run pinned genuine examples",
+          "run": "ulimit -v 12582912\npython3 -B scripts/run_qwen3_real_acceptance.py \\\n  --model-dir \"${{ runner.temp }}/qwen3-model-c1899de289a04d12100db370d81485cdf75e47ca\" \\\n  --output-dir \"${{ runner.temp }}/qwen3-real-acceptance\" \\\n  --download-pinned --timeout-seconds 1200\n"
+        },
+        {
+          "name": "Upload only acceptance logs, machine summary and real JUnit",
+          "if": "always()",
+          "uses": "actions/upload-artifact@v4",
+          "with": {
+            "name": "qwen3-real-acceptance-evidence",
+            "path": "${{ runner.temp }}/qwen3-real-acceptance/runner.log\n${{ runner.temp }}/qwen3-real-acceptance/crystal-version.log\n${{ runner.temp }}/qwen3-real-acceptance/crystal-spec.log\n${{ runner.temp }}/qwen3-real-acceptance/summary.json\n${{ runner.temp }}/qwen3-real-acceptance/spec-results.xml\n",
+            "retention-days": 7,
+            "if-no-files-found": "warn"
+          }
+        }
+      ]
+    }
+  }
+}
