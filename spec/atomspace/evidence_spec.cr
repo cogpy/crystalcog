@@ -174,4 +174,48 @@ describe AtomSpace::Evidence do
       result.confidence.should be_close(48.0 / 61.0, 1e-8)
     end
   end
+
+  describe ".revise_all" do
+    it "leaves the prior standing when there is nothing to pool" do
+      AtomSpace::Evidence.revise_all([] of Tuple(Float64, Float64)).should eq({0.5, 0.0})
+    end
+
+    it "returns a single estimate unchanged" do
+      AtomSpace::Evidence.revise_all([{0.25, 0.75}]).should eq({0.25, 0.75})
+    end
+
+    it "agrees with binary revision for two estimates" do
+      AtomSpace::Evidence.revise_all([{0.2, 0.75}, {0.8, 0.5}])
+        .should eq(AtomSpace::Evidence.revise(0.2, 0.75, 0.8, 0.5))
+    end
+
+    it "does not depend on the order of the estimates" do
+      estimates = [{0.2, 0.75}, {0.8, 0.5}, {0.5, 0.25}]
+      expected = AtomSpace::Evidence.revise_all(estimates)
+      estimates.permutations.each do |order|
+        strength, confidence = AtomSpace::Evidence.revise_all(order)
+        strength.should be_close(expected[0], 1e-12)
+        confidence.should be_close(expected[1], 1e-12)
+      end
+    end
+
+    it "adds the weights and takes the evidence-weighted mean strength" do
+      # Three estimates of weight 1 each: total weight 3, confidence 3/4.
+      strength, confidence = AtomSpace::Evidence.revise_all([{0.2, 0.5}, {0.6, 0.5}, {0.9, 0.5}])
+      strength.should be_close(1.7 / 3.0, 1e-12)
+      confidence.should be_close(0.75, 1e-12)
+    end
+
+    it "lets one certain estimate dominate every uncertain one" do
+      AtomSpace::Evidence.revise_all([{0.25, 1.0}, {0.75, 0.75}, {0.5, 0.5}]).should eq({0.25, 1.0})
+    end
+
+    it "averages two or more certain estimates" do
+      AtomSpace::Evidence.revise_all([{0.25, 1.0}, {0.75, 1.0}, {0.5, 1.0}]).should eq({0.5, 1.0})
+    end
+
+    it "ignores estimates without evidence" do
+      AtomSpace::Evidence.revise_all([{0.25, 0.0}, {0.75, 0.75}]).should eq({0.75, 0.75})
+    end
+  end
 end
