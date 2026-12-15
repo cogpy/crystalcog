@@ -66,7 +66,7 @@ Initial local Crystal 1.20.1 Linux aarch64 validation with `CRYSTAL_WORKERS=2`, 
 | `continuation12` | loader incremental | 2.682209014892578e-5 |
 | `continuation12` | direct chunked | 2.682209014892578e-5 |
 
-With `QWEN3_MODEL_DIR` absent, the two original `else` pending markers are unchanged. Ordinary hosted CI therefore still has **two pending genuine-model markers**; passing offline integrity is **not genuine hosted-CI numerical acceptance**. Local opt-in evidence does not close **#922/#923**, claim language generation, or prove another snapshot, platform, prompt, or longer context.
+With `QWEN3_MODEL_DIR` absent, the two opt-in examples are not defined, so the nightly issue generator no longer sees a pending marker; ordinary hosted CI therefore does not run a genuine model. Passing offline integrity is **not genuine hosted-CI numerical acceptance**. Local opt-in evidence does not close **#922/#923**, claim language generation, or prove another snapshot, platform, prompt, or longer context.
 
 ## Optional reproduction (not a CI dependency)
 

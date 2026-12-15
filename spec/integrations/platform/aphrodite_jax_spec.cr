@@ -239,7 +239,5 @@ describe "AphroditeJax with Qwen3-0.6B weights" do
       Qwen3RealReference.check(restored, "continuation12", :load_rewind)
       model.initialized_length.should eq(12)
     end
-  else
-    pending "set QWEN3_MODEL_DIR to check real Qwen3-0.6B logits"
   end
 end
