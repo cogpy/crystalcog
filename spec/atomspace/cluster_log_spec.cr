@@ -69,7 +69,7 @@ end
 # Every command a node applies, with its entry number.
 private def applied_on(node) : Array({UInt64, String})
   seen = [] of {UInt64, String}
-  node.on_commit { |index, command| seen << {index, command.as_s} }
+  node.on_commit_text { |index, command| seen << {index, command} }
   seen
 end
 
@@ -106,6 +106,24 @@ describe "DistributedAtomSpaceCluster replicated log" do
       seen.size.should eq(1) # the second command is not a string
       node.last_applied.should eq(3)
       node.log_terms.should eq([1, 1, 1])
+    ensure
+      node.stop
+    end
+  end
+
+  it "gives text and structured commands to the handlers that ask for them" do
+    node = log_node
+    node.start
+    begin
+      texts = [] of String
+      everything = [] of String
+      node.on_commit_text { |_, text| texts << text }
+      node.on_commit { |_, command| everything << command.to_json }
+      node.start_election.should be_true
+      node.propose("first").should eq(2)
+      node.propose({"set" => "colour"}).should eq(3)
+      texts.should eq(["first"])
+      everything.should eq([%("first"), %({"set":"colour"})])
     ensure
       node.stop
     end
