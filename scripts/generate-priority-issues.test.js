@@ -8,8 +8,19 @@ const path = require('node:path');
 const test = require('node:test');
 
 const GENERATOR = path.join(__dirname, 'generate-priority-issues.js');
+const { stubFingerprint } = require(GENERATOR);
 
-function scan(t, files = {}, overrides = {}) {
+test('stub fingerprints ignore line shifts but keep distinct markers apart', () => {
+  const first = stubFingerprint('src/example.cr', 'todo', 'Implement transform chain resolution', 1);
+  const moved = stubFingerprint('src/example.cr', 'todo', '  implement   TRANSFORM chain resolution ', 1);
+  const other = stubFingerprint('src/example.cr', 'todo', 'Implement inverse transform', 1);
+  const second = stubFingerprint('src/example.cr', 'todo', 'Implement transform chain resolution', 2);
+  assert.equal(first, moved);
+  assert.notEqual(first, other);
+  assert.notEqual(first, second);
+});
+
+function scan(t, files = {}, overrides = {}, repoFiles = {}) {
   // Isolate ROOT as well as artifacts: repository logs/stub findings cannot leak
   // into fixtures, and --scan-only cannot write to GitHub even with ambient auth.
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crystalcog-priority-'));
@@ -22,6 +33,11 @@ function scan(t, files = {}, overrides = {}) {
   fs.copyFileSync(GENERATOR, generator);
   for (const [filename, content] of Object.entries(files)) {
     fs.writeFileSync(path.join(artifacts, filename), content);
+  }
+  for (const [filename, content] of Object.entries(repoFiles)) {
+    const target = path.join(root, filename);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, content);
   }
   const outputPath = path.join(artifacts, 'findings.json');
   execFileSync(process.execPath, [generator, '--scan-only', '--output', outputPath], {
@@ -43,6 +59,18 @@ function scan(t, files = {}, overrides = {}) {
   });
   return JSON.parse(fs.readFileSync(outputPath, 'utf8')).findings;
 }
+
+test('moving a stub down the file does not create a second finding', (t) => {
+  const marker = '# TODO: Implement transform chain resolution';
+  const first = scan(t, {}, {}, { 'src/robotics/example.cr': `${marker}\n` });
+  const moved = scan(t, {}, {}, { 'src/robotics/example.cr': `# padding\n# padding\n${marker}\n` });
+  const stubs = (findings) => findings.filter((finding) => finding.type === 'incomplete_stub');
+  assert.equal(stubs(first).length, 1);
+  assert.deepEqual(
+    stubs(first).map((finding) => finding.fingerprint),
+    stubs(moved).map((finding) => finding.fingerprint)
+  );
+});
 
 function lineFailures(findings) {
   return findings.filter((finding) => finding.fingerprint.startsWith('line-fail:'));
