@@ -29,6 +29,34 @@ describe CogUtil::MemoryProfiler do
       )
       info.memory_efficiency.should eq(0.0)
     end
+
+    it "derives occupied heap from heap size and free bytes, keeping allocations separate" do
+      info = CogUtil::MemoryProfiler::SystemMemoryInfo.from_gc_metrics(
+        heap_size: 500_i64,
+        free_bytes: 250_i64,
+        total_allocations: 10_000_i64,
+        rss_kb: 1000_i64,
+        vsize_kb: 2000_i64
+      )
+
+      info.heap_used.should eq(250)
+      info.live_bytes.should eq(250)
+      info.total_allocations.should eq(10_000)
+      info.memory_efficiency.should eq(50.0)
+    end
+
+    it "clamps free bytes to the heap and never reports negative live bytes" do
+      info = CogUtil::MemoryProfiler::SystemMemoryInfo.from_gc_metrics(
+        heap_size: 100_i64,
+        free_bytes: 150_i64,
+        total_allocations: 500_i64
+      )
+
+      info.heap_used.should eq(0)
+      info.live_bytes.should eq(0)
+      info.free_bytes.should eq(100)
+      info.memory_efficiency.should eq(0.0)
+    end
   end
 
   describe "AtomMemoryInfo" do
@@ -237,6 +265,45 @@ describe CogUtil::MemoryProfiler do
 
       evaluation = CogUtil::MemoryProfiler.evaluate_memory_efficiency(result)
       evaluation["meets_performance_target"].should eq(false)
+      evaluation["is_efficient"].should eq(false)
+    end
+
+    it "does not use heap occupancy as the efficiency verdict" do
+      # Both snapshots hold 200 live bytes in a 1000-byte heap: 20% occupancy.
+      initial = CogUtil::MemoryProfiler::SystemMemoryInfo.new(
+        1000_i64, 2000_i64, 1000_i64, 200_i64, 10_000_i64, 800_i64
+      )
+      final = CogUtil::MemoryProfiler::SystemMemoryInfo.new(
+        1000_i64, 2000_i64, 1000_i64, 200_i64, 12_000_i64, 800_i64
+      )
+      result = CogUtil::MemoryProfiler::MemoryBenchmarkResult.new(
+        "low_occupancy", initial, final, 2, 5.0, 1024_i64
+      )
+
+      evaluation = CogUtil::MemoryProfiler.evaluate_memory_efficiency(result)
+
+      evaluation["memory_efficiency"].should eq(20.0)
+      evaluation["meets_cpp_target"].should eq(true)
+      evaluation["meets_performance_target"].should eq(true)
+      evaluation["is_efficient"].should eq(true)
+    end
+
+    it "flags an operation over the per-atom budget as inefficient" do
+      initial = CogUtil::MemoryProfiler::SystemMemoryInfo.new(
+        1000_i64, 2000_i64, 100_i64, 20_i64, 80_i64, 80_i64
+      )
+      # 10 atoms retain 50,000 bytes: 5,000 bytes/atom, over the 4 KiB target.
+      final = CogUtil::MemoryProfiler::SystemMemoryInfo.new(
+        1000_i64, 2000_i64, 50_100_i64, 50_000_i64, 50_000_i64, 100_i64
+      )
+      result = CogUtil::MemoryProfiler::MemoryBenchmarkResult.new(
+        "over_budget", initial, final, 10, 5.0, 60_000_i64
+      )
+
+      evaluation = CogUtil::MemoryProfiler.evaluate_memory_efficiency(result)
+
+      evaluation["meets_cpp_target"].should eq(false)
+      evaluation["is_efficient"].should eq(false)
     end
   end
 
