@@ -28,6 +28,16 @@ describe CogUtil::ProfilingCLI do
     CogUtil::ProfilingCLI.new.execute(["--definitely-not-an-option"]).should eq(1)
   end
 
+  it "serializes a detached session with its metrics" do
+    CogUtil::PerformanceProfiler.start_session
+    CogUtil::PerformanceProfiler.profile("cli_unit_work") { 1 + 1 }
+    session = CogUtil::PerformanceProfiler.end_session
+
+    session.should_not be_nil
+    data = JSON.parse(session.not_nil!.to_export_json)
+    data["metrics"]["cli_unit_work"]["call_count"].as_i.should eq(1)
+  end
+
   it "writes a parseable JSON session for a zero-duration profile" do
     path = File.join(Dir.tempdir, "crystalcog-profiling-cli-#{Process.pid}-#{Random.rand(1_000_000)}.json")
     begin
