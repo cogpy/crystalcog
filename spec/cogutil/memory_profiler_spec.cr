@@ -94,7 +94,31 @@ describe CogUtil::MemoryProfiler do
       result.memory_increase_kb.should eq(2)
       # 2048 live bytes / 2 atoms = 1024 bytes/atom
       result.memory_per_atom.should eq(1024.0)
+      result.retained_per_atom.should eq(1024.0)
       result.memory_efficiency.should eq(final.memory_efficiency)
+    end
+
+    it "floors negative retained growth at zero and keeps the signed delta" do
+      initial = CogUtil::MemoryProfiler::SystemMemoryInfo.new(
+        1000_i64, 2000_i64, 1000_i64, 1000_i64, 10_000_i64, 0_i64
+      )
+      # The operation ends with 500 fewer live bytes than it started with.
+      final = CogUtil::MemoryProfiler::SystemMemoryInfo.new(
+        1000_i64, 2000_i64, 1000_i64, 500_i64, 12_000_i64, 500_i64
+      )
+
+      result = CogUtil::MemoryProfiler::MemoryBenchmarkResult.new(
+        "reclaiming_op",
+        initial,
+        final,
+        10,
+        5.0,
+        2_000_i64
+      )
+
+      result.retained_per_atom.should eq(-50.0)
+      result.memory_per_atom.should eq(0.0)
+      result.allocated_per_atom.should eq(200.0)
     end
 
     it "reports what the operation allocated per atom" do
@@ -230,6 +254,8 @@ describe CogUtil::MemoryProfiler do
 
       evaluation["meets_cpp_target"].should eq(true)
       evaluation["memory_per_atom"].should eq(0.0)
+      evaluation["retained_per_atom"].should eq(0.0)
+      evaluation["allocated_per_atom"].should eq(0.0)
       evaluation["meets_performance_target"].should eq(true)
       evaluation["is_efficient"].should eq(true)
       evaluation["memory_efficiency"].should eq(result.memory_efficiency)
@@ -250,6 +276,8 @@ describe CogUtil::MemoryProfiler do
       evaluation = CogUtil::MemoryProfiler.evaluate_memory_efficiency(result)
       evaluation["meets_cpp_target"].should eq(true)
       evaluation["memory_per_atom"].should eq(2048.0)
+      evaluation["retained_per_atom"].should eq(2048.0)
+      evaluation["allocated_per_atom"].should eq(0.0)
     end
 
     it "flags slow operations as missing the performance target" do

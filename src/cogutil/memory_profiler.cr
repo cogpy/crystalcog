@@ -71,7 +71,11 @@ module CogUtil
       property final_memory : SystemMemoryInfo
       property atom_count : Int32
       property duration_ms : Float64
+      # Retained live bytes per atom, floored at zero. A collection can free
+      # more than the operation retained, so the raw delta is kept separately
+      # in `retained_per_atom` for diagnostics.
       property memory_per_atom : Float64
+      property retained_per_atom : Float64
       property memory_efficiency : Float64
       # Bytes the operation itself allocated, temporaries included, counted
       # by the allocator around the block alone.
@@ -82,11 +86,15 @@ module CogUtil
         # Both snapshots are taken after a collection, so this is what the
         # operation retained; process RSS also moves with page granularity,
         # heap expansion and other fibers, which made it too noisy to compare.
-        @memory_per_atom = if @atom_count > 0
-                             (@final_memory.live_bytes - @initial_memory.live_bytes).to_f / @atom_count.to_f
-                           else
-                             0.0
-                           end
+        # The signed value is useful for diagnosing reclamation, but a
+        # "negative retained cost" is not a meaningful efficiency result.
+        live_delta = @final_memory.live_bytes - @initial_memory.live_bytes
+        @retained_per_atom = if @atom_count > 0
+                               live_delta.to_f / @atom_count.to_f
+                             else
+                               0.0
+                             end
+        @memory_per_atom = @retained_per_atom < 0.0 ? 0.0 : @retained_per_atom
         @memory_efficiency = @final_memory.memory_efficiency
       end
 
@@ -231,6 +239,8 @@ module CogUtil
       {
         "meets_cpp_target"         => meets_cpp_target,
         "memory_per_atom"          => memory_per_atom,
+        "retained_per_atom"        => result.retained_per_atom,
+        "allocated_per_atom"       => result.allocated_per_atom,
         "is_efficient"             => is_efficient,
         "memory_efficiency"        => result.memory_efficiency,
         "meets_performance_target" => meets_performance_target,
@@ -250,7 +260,8 @@ module CogUtil
           report << "  Duration: #{result.duration_ms.round(2)} ms\n"
           report << "  Atoms processed: #{result.atom_count}\n"
           report << "  Memory increase: #{result.memory_increase_kb} KB\n"
-          report << "  Memory per atom: #{result.memory_per_atom.round(2)} bytes\n"
+          report << "  Retained per atom: #{result.memory_per_atom.round(2)} bytes\n"
+          report << "  Allocated per atom: #{result.allocated_per_atom.round(2)} bytes\n"
           report << "  Memory efficiency: #{result.memory_efficiency.round(1)}%\n"
           report << "  Meets C++ target: #{evaluation["meets_cpp_target"]}\n"
           report << "  Performance rating: #{evaluation["is_efficient"] ? "GOOD" : "NEEDS_IMPROVEMENT"}\n"
