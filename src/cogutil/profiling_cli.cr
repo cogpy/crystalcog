@@ -235,7 +235,7 @@ module CogUtil
         puts "Profiling complete! Results saved to #{output_file}".colorize(:green)
 
         if @verbose
-          puts PerformanceProfiler.generate_report
+          puts PerformanceProfiler.generate_report(session)
         end
       else
         puts "Error: No profiling session data available".colorize(:red)
