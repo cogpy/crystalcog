@@ -465,7 +465,7 @@ module CogUtil
         html_report = generate_html_report(session)
         File.write(filename, html_report)
       else
-        File.write(filename, PerformanceProfiler.generate_report)
+        File.write(filename, PerformanceProfiler.generate_report(session))
       end
     end
 

@@ -58,6 +58,21 @@ describe CogUtil::ProfilingCLI do
     end
   end
 
+  it "writes a text report for a zero-duration profile" do
+    path = File.join(Dir.tempdir, "crystalcog-profiling-cli-text-#{Process.pid}-#{Random.rand(1_000_000)}.txt")
+    begin
+      cli = CogUtil::ProfilingCLI.new
+      cli.execute(["profile", "--duration", "0", "--output", path]).should eq(0)
+
+      File.exists?(path).should be_true
+      content = File.read(path)
+      content.should contain("CrystalCog Performance Profiling Report")
+      content.should_not contain("No active session")
+    ensure
+      File.delete(path) if File.exists?(path)
+    end
+  end
+
   it "analyzes the JSON session it just exported" do
     path = File.join(Dir.tempdir, "crystalcog-profiling-cli-analyze-#{Process.pid}-#{Random.rand(1_000_000)}.json")
     begin

@@ -258,8 +258,8 @@ module CogUtil
     end
 
     # Generate comprehensive performance report
-    def self.generate_report : String
-      return "No active session" unless session = @@current_session
+    def self.generate_report(session : Session? = @@current_session) : String
+      return "No active session" unless session
 
       report = String.build do |str|
         str << "CrystalCog Performance Profiling Report\n"
