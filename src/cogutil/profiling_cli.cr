@@ -21,8 +21,16 @@ module CogUtil
     end
 
     def run(args : Array(String))
+      exit(execute(args))
+    end
+
+    # Parse and execute a command, returning the process status instead of
+    # terminating the process. `run` preserves the CLI exit-code contract.
+    def execute(args : Array(String)) : Int32
       command = ""
       options = Hash(String, String).new
+      help_requested = false
+      version_requested = false
 
       parser = OptionParser.new do |parser|
         parser.banner = "CrystalCog Performance Profiling Tools\n\nUsage: profiler [command] [options]"
@@ -124,54 +132,69 @@ module CogUtil
         end
 
         parser.on("-h", "--help", "Show this help") do
-          puts parser
-          exit(0)
+          help_requested = true
         end
 
         parser.on("--version", "Show version information") do
-          show_version
-          exit(0)
+          version_requested = true
         end
       end
 
       begin
         parser.parse(args)
 
-        if command.empty?
+        if help_requested
           puts parser
-          exit(1)
+          return 0
         end
 
-        execute_command(command, options)
+        if version_requested
+          show_version
+          return 0
+        end
+
+        if command.empty?
+          puts parser
+          return 1
+        end
+
+        execute_command(command, options) ? 0 : 1
       rescue ex : OptionParser::InvalidOption
         puts "Error: #{ex.message}".colorize(:red)
         puts parser
-        exit(1)
+        1
       rescue ex
         puts "Error: #{ex.message}".colorize(:red)
-        exit(1)
+        1
       end
     end
 
-    private def execute_command(command : String, options : Hash(String, String))
+    private def execute_command(command : String, options : Hash(String, String)) : Bool
       case command
       when "profile"
         run_profiling_session(options)
+        true
       when "analyze"
         analyze_profiling_data(options)
+        true
       when "monitor"
         start_monitoring(options)
+        true
       when "optimize"
         generate_optimizations(options)
+        true
       when "compare"
         compare_performance(options)
+        true
       when "benchmark"
         run_benchmarks(options)
+        true
       when "report"
         generate_report(options)
+        true
       else
         puts "Unknown command: #{command}".colorize(:red)
-        exit(1)
+        false
       end
     end
 
@@ -437,7 +460,7 @@ module CogUtil
     private def save_profiling_results(session : PerformanceProfiler::Session, filename : String)
       case @output_format
       when "json"
-        File.write(filename, PerformanceProfiler.export_metrics)
+        File.write(filename, session.to_export_json)
       when "html"
         html_report = generate_html_report(session)
         File.write(filename, html_report)

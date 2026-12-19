@@ -12,9 +12,50 @@ describe CogUtil::ProfilingCLI do
     cli.responds_to?(:run).should be_true
   end
 
-  # NOTE: ProfilingCLI#run calls `exit` for empty/unknown commands and runs
-  # long-lived profiling/monitoring loops for valid commands, so it cannot be
-  # safely exercised in-process. Instantiation and interface checks above are
-  # the reliable unit-level coverage; end-to-end CLI behavior is covered by the
-  # `profiler` binary target.
+  it "returns success for --help without terminating the process" do
+    CogUtil::ProfilingCLI.new.execute(["--help"]).should eq(0)
+  end
+
+  it "returns success for --version without terminating the process" do
+    CogUtil::ProfilingCLI.new.execute(["--version"]).should eq(0)
+  end
+
+  it "returns failure and usage for an empty command line" do
+    CogUtil::ProfilingCLI.new.execute([] of String).should eq(1)
+  end
+
+  it "returns failure for an invalid option" do
+    CogUtil::ProfilingCLI.new.execute(["--definitely-not-an-option"]).should eq(1)
+  end
+
+  it "writes a parseable JSON session for a zero-duration profile" do
+    path = File.join(Dir.tempdir, "crystalcog-profiling-cli-#{Process.pid}-#{Random.rand(1_000_000)}.json")
+    begin
+      cli = CogUtil::ProfilingCLI.new
+      status = cli.execute(["profile", "--duration", "0", "--format", "json", "--output", path])
+
+      status.should eq(0)
+      File.exists?(path).should be_true
+      content = File.read(path)
+      content.should contain("\"session_info\"")
+      content.should contain("\"metrics\"")
+      content.should contain("\"duration\"")
+
+      session = CogUtil::PerformanceProfiler::Session.from_export(content)
+      session.should be_a(CogUtil::PerformanceProfiler::Session)
+    ensure
+      File.delete(path) if File.exists?(path)
+    end
+  end
+
+  it "analyzes the JSON session it just exported" do
+    path = File.join(Dir.tempdir, "crystalcog-profiling-cli-analyze-#{Process.pid}-#{Random.rand(1_000_000)}.json")
+    begin
+      cli = CogUtil::ProfilingCLI.new
+      cli.execute(["profile", "--duration", "0", "--format", "json", "--output", path]).should eq(0)
+      cli.execute(["analyze", "--input", path]).should eq(0)
+    ensure
+      File.delete(path) if File.exists?(path)
+    end
+  end
 end
