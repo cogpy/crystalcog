@@ -70,11 +70,25 @@ The job uses Ubuntu 24.04, Crystal 1.20.1, native dependencies, `shards install 
 
 **A new workflow is not available to dispatch until present on the default branch. Premerge hosted execution has NOT been verified, and this change makes no claim of hosted genuine acceptance.** After review/merge, a separately authorized operator may open Actions → Manual pinned Qwen3 real acceptance → Run workflow, select the intended ref and explicitly set `confirm_download=true`. Archive the resulting logs/summary/JUnit and verify the exact tested HEAD and ten modes. A skipped job with the default false input is not acceptance. Local offline tests, syntax checks, yesterday's genuine six-mode local run, and a green job without the evidence gate do not establish a new genuine hosted pass or validate the added rewind modes.
 
+## Verifying downloaded evidence
+
+`verify_qwen3_acceptance.py` is an offline checker for an archived evidence directory. It does not download weights, run Crystal, or produce numerical evidence; it checks that `summary.json`, `crystal-spec.log`, `spec-results.xml`, `crystal-version.log`, and `runner.log` are complete and mutually consistent.
+
+```bash
+python3 -B scripts/verify_qwen3_acceptance.py \
+  --evidence-dir /absolute/path/to/downloaded-evidence \
+  --expected-git-head <40-character-tested-sha>
+```
+
+It requires the ten diagnostic modes, the exact `0.005`/`0.0001` tolerances, a 3/0/0/0 counts line, the three pinned JUnit identities, Crystal 1.20.1, the pinned model revision, and matching git HEAD and working-tree properties. Add `--json` for a machine-readable result. A PASS means the evidence set is internally coherent; it is not a cryptographic attestation and does not prove that GitHub hosted the run or that the tested commit is on `main`.
+
 ## Lightweight offline tests (no inference)
 
 ```bash
 python3 -B -m unittest discover -s scripts/tests \
   -p 'test_qwen3_real_acceptance.py' -v
+python3 -B -m unittest discover -s scripts/tests \
+  -p 'test_verify_qwen3_acceptance.py' -v
 ```
 
 The existing Validate Scripts workflow also runs this offline harness on relevant pull requests and pushes, with a five-minute job limit. That ordinary validation job never invokes the genuine acceptance runner or enables downloads.
