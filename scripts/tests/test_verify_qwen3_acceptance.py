@@ -266,5 +266,19 @@ class CliTests(EvidenceHarness):
         self.assertIn("FAIL:", output.getvalue())
 
 
+class WorkflowContractTests(unittest.TestCase):
+    def test_validate_scripts_runs_verifier_offline(self):
+        workflow = (ROOT / ".github/workflows/validate-scripts.yml").read_text()
+        job = workflow.split("  validate-qwen3-acceptance-runner:\n", 1)[1]
+        self.assertIn("timeout-minutes: 5", job)
+        self.assertIn(
+            "python3 -B -m unittest discover -s scripts/tests "
+            "-p 'test_verify_qwen3_acceptance.py' -v",
+            job,
+        )
+        self.assertNotIn("--download-pinned", job)
+        self.assertNotIn("run_qwen3_real_acceptance.py ", job)
+
+
 if __name__ == "__main__":
     unittest.main()
