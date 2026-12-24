@@ -93,6 +93,7 @@ def public_url(url):
     return (parsed.scheme == "https" and not parsed.username and not parsed.password
             and parsed.port in (None, 443)
             and (host == "huggingface.co" or host.endswith(".huggingface.co")
+                 or host == "cdn.hf.co" or host.endswith(".cdn.hf.co")
                  or host.endswith(".xethub.hf.co")))
 
 

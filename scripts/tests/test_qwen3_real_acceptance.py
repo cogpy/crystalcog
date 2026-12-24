@@ -241,11 +241,14 @@ class DownloadTests(OfflineHarness):
 
     def test_redirect_policy_public_https_only(self):
         for url in ("http://huggingface.co/file", "https://evil.invalid/file", "https://huggingface.co.evil.invalid/file",
-                    "https://user:secret@huggingface.co/file", "https://huggingface.co:444/file"):
+                    "https://cdn.hf.co.evil.invalid/file", "https://user:secret@huggingface.co/file",
+                    "https://huggingface.co:444/file"):
             self.assertFalse(runner.public_url(url), url)
             with self.assertRaises(runner.AcceptanceError):
                 runner.PublicRedirect().redirect_request(mock.Mock(), None, 302, "redirect", {}, url)
-        for url in ("https://huggingface.co/file", "https://cdn-lfs.huggingface.co/file", "https://cas-bridge.xethub.hf.co/file?signature=not-logged"):
+        for url in ("https://huggingface.co/file", "https://cdn-lfs.huggingface.co/file",
+                    "https://us.aws.cdn.hf.co/xet-bridge-us/file?signature=not-logged",
+                    "https://cas-bridge.xethub.hf.co/file?signature=not-logged"):
             self.assertTrue(runner.public_url(url), url)
 
 
