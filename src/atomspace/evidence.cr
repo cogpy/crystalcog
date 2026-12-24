@@ -81,6 +81,36 @@ module AtomSpace
       {((w1 * strength1 + w2 * strength2) / total).clamp(0.0, 1.0), confidence(total)}
     end
 
+    # Revision of any number of independent estimates of one thing, in one
+    # pass: the weights add and the strength is their weighted mean, so the
+    # result does not depend on the order the estimates arrive in. A certain
+    # estimate dominates every uncertain one, and two or more certain
+    # estimates average, exactly as repeated binary revision would.
+    # Estimates without evidence contribute nothing; with no estimates at
+    # all the prior stands, half sure and without evidence.
+    def self.revise_all(estimates : Enumerable(Tuple(Float64, Float64))) : {Float64, Float64}
+      total = 0.0
+      weighted = 0.0
+      certain = 0.0
+      certain_count = 0
+      estimates.each do |(strength, confidence)|
+        w = weight(confidence)
+        if w.infinite?
+          certain += strength
+          certain_count += 1
+          next
+        end
+        next unless w > 0.0
+        total += w
+        weighted += strength * w
+      end
+      unless certain_count == 0
+        return {(certain / certain_count).clamp(0.0, 1.0), 1.0}
+      end
+      return {0.5, 0.0} if total == 0.0
+      {(weighted / total).clamp(0.0, 1.0), confidence(total)}
+    end
+
     # The truth value formula(strengths) has, with the evidence the truth
     # values bring.
     def self.derive(values : Array(TruthValue), &formula : Array(Float64) -> Float64) : SimpleTruthValue
