@@ -117,4 +117,6 @@ jobs:
         with:
           python-version: '3.12'
       - name: Test offline orchestration and manual workflow contracts
-        run: python3 -B -m unittest discover -s scripts/tests -p 'test_qwen3_real_acceptance.py' -v
+        run: |
+          python3 -B -m unittest discover -s scripts/tests -p 'test_qwen3_real_acceptance.py' -v
+          python3 -B -m unittest discover -s scripts/tests -p 'test_verify_qwen3_acceptance.py' -v
