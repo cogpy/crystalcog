@@ -1297,6 +1297,18 @@ module AtomSpace
       @commit_handlers << handler
     end
 
+    # Called on this node for every committed text command, in log order,
+    # with the entry's number and the command. Structured commands are
+    # left to on_commit, so a handler that applies text never has to
+    # rescue a cast.
+    def on_commit_text(&handler : UInt64, String -> Nil)
+      on_commit do |index, command|
+        if text = command.as_s?
+          handler.call(index, text)
+        end
+      end
+    end
+
     # Put a command to the cluster. The leader takes it into its log and
     # hands it to the others; any other member passes it to the leader it
     # follows. Returns the entry's number once more than half of the
