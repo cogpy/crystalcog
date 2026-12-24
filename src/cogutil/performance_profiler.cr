@@ -128,6 +128,30 @@ module CogUtil
         session
       end
 
+      # Serialize this session, including sessions that have already been
+      # detached from the global current-session slot by `end_session`.
+      def to_export_json : String
+        JSON.build do |json|
+          json.object do
+            json.field "session_info" do
+              json.object do
+                json.field "duration", session_duration
+                json.field "timestamp", Time.utc.to_rfc3339
+                json.field "crystal_version", Crystal::VERSION
+              end
+            end
+
+            json.field "metrics" do
+              json.object do
+                all_metrics.each do |name, metrics|
+                  json.field name, metrics
+                end
+              end
+            end
+          end
+        end
+      end
+
       private def get_memory_usage : UInt64
         # Get memory usage through GC stats
         GC.stats.total_bytes.to_u64
@@ -234,8 +258,8 @@ module CogUtil
     end
 
     # Generate comprehensive performance report
-    def self.generate_report : String
-      return "No active session" unless session = @@current_session
+    def self.generate_report(session : Session? = @@current_session) : String
+      return "No active session" unless session
 
       report = String.build do |str|
         str << "CrystalCog Performance Profiling Report\n"
@@ -336,27 +360,7 @@ module CogUtil
 
     # Export metrics to JSON for external analysis
     def self.export_metrics : String
-      return "{}" unless session = @@current_session
-
-      JSON.build do |json|
-        json.object do
-          json.field "session_info" do
-            json.object do
-              json.field "duration", session.session_duration
-              json.field "timestamp", Time.utc.to_rfc3339
-              json.field "crystal_version", Crystal::VERSION
-            end
-          end
-
-          json.field "metrics" do
-            json.object do
-              session.all_metrics.each do |name, metrics|
-                json.field name, metrics
-              end
-            end
-          end
-        end
-      end
+      @@current_session.try(&.to_export_json) || "{}"
     end
 
     private def self.ensure_session

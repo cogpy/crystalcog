@@ -21,8 +21,16 @@ module CogUtil
     end
 
     def run(args : Array(String))
+      exit(execute(args))
+    end
+
+    # Parse and execute a command, returning the process status instead of
+    # terminating the process. `run` preserves the CLI exit-code contract.
+    def execute(args : Array(String)) : Int32
       command = ""
       options = Hash(String, String).new
+      help_requested = false
+      version_requested = false
 
       parser = OptionParser.new do |parser|
         parser.banner = "CrystalCog Performance Profiling Tools\n\nUsage: profiler [command] [options]"
@@ -93,6 +101,10 @@ module CogUtil
           parser.on("--current FILE", "Current performance data") do |file|
             options["current"] = file
           end
+
+          parser.on("--fail-on-regression", "Exit non-zero when a regression is detected") do
+            options["fail_on_regression"] = "true"
+          end
         end
 
         parser.on("benchmark", "Run built-in benchmarks") do
@@ -124,36 +136,44 @@ module CogUtil
         end
 
         parser.on("-h", "--help", "Show this help") do
-          puts parser
-          exit(0)
+          help_requested = true
         end
 
         parser.on("--version", "Show version information") do
-          show_version
-          exit(0)
+          version_requested = true
         end
       end
 
       begin
         parser.parse(args)
 
-        if command.empty?
+        if help_requested
           puts parser
-          exit(1)
+          return 0
         end
 
-        execute_command(command, options)
+        if version_requested
+          show_version
+          return 0
+        end
+
+        if command.empty?
+          puts parser
+          return 1
+        end
+
+        execute_command(command, options) ? 0 : 1
       rescue ex : OptionParser::InvalidOption
         puts "Error: #{ex.message}".colorize(:red)
         puts parser
-        exit(1)
+        1
       rescue ex
         puts "Error: #{ex.message}".colorize(:red)
-        exit(1)
+        1
       end
     end
 
-    private def execute_command(command : String, options : Hash(String, String))
+    private def execute_command(command : String, options : Hash(String, String)) : Bool
       case command
       when "profile"
         run_profiling_session(options)
@@ -161,6 +181,7 @@ module CogUtil
         analyze_profiling_data(options)
       when "monitor"
         start_monitoring(options)
+        true
       when "optimize"
         generate_optimizations(options)
       when "compare"
@@ -171,11 +192,11 @@ module CogUtil
         generate_report(options)
       else
         puts "Unknown command: #{command}".colorize(:red)
-        exit(1)
+        false
       end
     end
 
-    private def run_profiling_session(options : Hash(String, String))
+    private def run_profiling_session(options : Hash(String, String)) : Bool
       puts "🚀 Starting Performance Profiling Session".colorize(:green)
 
       duration = options["duration"]?.try(&.to_i?) || 60
@@ -212,30 +233,34 @@ module CogUtil
         puts "Profiling complete! Results saved to #{output_file}".colorize(:green)
 
         if @verbose
-          puts PerformanceProfiler.generate_report
+          puts PerformanceProfiler.generate_report(session)
         end
+        true
       else
         puts "Error: No profiling session data available".colorize(:red)
+        false
       end
     end
 
-    private def analyze_profiling_data(options : Hash(String, String))
+    private def analyze_profiling_data(options : Hash(String, String)) : Bool
       puts "🔍 Analyzing Profiling Data".colorize(:blue)
 
       input_file = options["input"]?
       unless input_file && File.exists?(input_file)
         puts "Error: Input file not found or not specified".colorize(:red)
-        return
+        return false
       end
 
       puts "Loading profiling data from #{input_file}..."
-      return unless session = load_session(input_file)
+      session = load_session(input_file)
+      return false unless session
 
       @regression_detector = PerformanceRegression.new
 
       if baseline_file = options["baseline"]?
         puts "Performing regression analysis against baseline: #{baseline_file}"
-        return unless baseline = load_session(baseline_file)
+        baseline = load_session(baseline_file)
+        return false unless baseline
         regressions = @regression_detector.not_nil!.compare_sessions(baseline, session)
         if regressions.empty?
           puts "✅ No regressions against baseline".colorize(:green)
@@ -248,6 +273,7 @@ module CogUtil
       end
 
       puts "Analysis complete!".colorize(:green)
+      true
     end
 
     private def start_monitoring(options : Hash(String, String))
@@ -277,13 +303,13 @@ module CogUtil
       sleep
     end
 
-    private def generate_optimizations(options : Hash(String, String))
+    private def generate_optimizations(options : Hash(String, String)) : Bool
       puts "💡 Generating Optimization Recommendations".colorize(:yellow)
 
       input_file = options["input"]?
       unless input_file && File.exists?(input_file)
         puts "Error: Input file not found or not specified".colorize(:red)
-        return
+        return false
       end
 
       min_priority = options["priority"]?.try(&.to_i?) || 0
@@ -291,7 +317,8 @@ module CogUtil
       # Initialize optimization engine
       @optimization_engine = OptimizationEngine.new
 
-      return unless session = load_session(input_file)
+      session = load_session(input_file)
+      return false unless session
 
       recommendations = @optimization_engine.try(&.analyze_and_recommend(session)) || [] of OptimizationEngine::Recommendation
 
@@ -320,9 +347,10 @@ module CogUtil
       else
         puts "No optimization opportunities found with priority >= #{min_priority}".colorize(:green)
       end
+      true
     end
 
-    private def compare_performance(options : Hash(String, String))
+    private def compare_performance(options : Hash(String, String)) : Bool
       puts "⚖️ Comparing Performance Data".colorize(:magenta)
 
       baseline_file = options["baseline"]?
@@ -330,12 +358,12 @@ module CogUtil
 
       unless baseline_file && current_file
         puts "Error: Both baseline and current files must be specified".colorize(:red)
-        return
+        return false
       end
 
       unless File.exists?(baseline_file) && File.exists?(current_file)
         puts "Error: One or both files not found".colorize(:red)
-        return
+        return false
       end
 
       puts "Comparing #{current_file} against baseline #{baseline_file}..."
@@ -343,8 +371,10 @@ module CogUtil
       # Initialize regression detector
       @regression_detector = PerformanceRegression.new
 
-      return unless baseline = load_session(baseline_file)
-      return unless current = load_session(current_file)
+      baseline = load_session(baseline_file)
+      return false unless baseline
+      current = load_session(current_file)
+      return false unless current
       regressions = @regression_detector.not_nil!.compare_sessions(baseline, current)
 
       if regressions.any?
@@ -359,12 +389,18 @@ module CogUtil
         puts "  Critical Regressions: #{critical}"
         puts "  Warning Regressions: #{warnings}"
         puts "  Total Issues: #{regressions.size}"
+
+        if options["fail_on_regression"]?
+          puts "Failing because --fail-on-regression was requested".colorize(:red)
+          return false
+        end
       else
         puts "✅ No performance regressions detected!".colorize(:green)
       end
+      true
     end
 
-    private def run_benchmarks(options : Hash(String, String))
+    private def run_benchmarks(options : Hash(String, String)) : Bool
       puts "🏃 Running Performance Benchmarks".colorize(:blue)
 
       suite = options["suite"]? || "all"
@@ -390,13 +426,14 @@ module CogUtil
         run_concurrency_benchmarks(iterations)
       else
         puts "Unknown benchmark suite: #{suite}".colorize(:red)
-        return
+        return false
       end
 
       puts "Benchmarks complete!".colorize(:green)
+      true
     end
 
-    private def generate_report(options : Hash(String, String))
+    private def generate_report(options : Hash(String, String)) : Bool
       puts "📄 Generating Performance Report".colorize(:green)
 
       template = options["template"]? || "comprehensive"
@@ -432,17 +469,18 @@ module CogUtil
       report_file = "performance_report_#{Time.utc.to_unix}.txt"
       File.write(report_file, report)
       puts "\nReport saved to #{report_file}".colorize(:green)
+      true
     end
 
     private def save_profiling_results(session : PerformanceProfiler::Session, filename : String)
       case @output_format
       when "json"
-        File.write(filename, PerformanceProfiler.export_metrics)
+        File.write(filename, session.to_export_json)
       when "html"
         html_report = generate_html_report(session)
         File.write(filename, html_report)
       else
-        File.write(filename, PerformanceProfiler.generate_report)
+        File.write(filename, PerformanceProfiler.generate_report(session))
       end
     end
 

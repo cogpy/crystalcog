@@ -75,9 +75,17 @@ The profiling tools include a comprehensive CLI:
 # Compare performance between versions
 ./tools/profiler compare --baseline v1.json --current v2.json
 
+# Fail a CI step when the comparison finds any regression
+./tools/profiler compare --baseline v1.json --current v2.json --fail-on-regression
+
 # Run built-in benchmarks
 ./tools/profiler benchmark --suite atomspace --iterations 1000
 ```
+
+Commands return a non-zero status for missing or unreadable input, malformed
+profile JSON, and unknown benchmark suites. `compare` remains informational by
+default so an existing workflow does not start failing on regressions; add
+`--fail-on-regression` when the comparison should gate a build.
 
 ## Performance Monitoring
 
