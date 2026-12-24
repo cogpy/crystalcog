@@ -25,6 +25,37 @@ UNIT_RESULT=failure E2E_RESULT=failure ARTIFACT_DIR=./ci-artifacts \
 **Wired into workflows** as a final job via
 `.github/workflows/generate-priority-issues-reusable.yml`.
 
+### `reconcile-ci-issues.js` - Consolidate legacy CI job alerts
+
+Older generator versions fingerprinted a generic unit, integration or E2E
+"job failed" report by workflow-run id. A recurring failure therefore opened a
+new issue every day even when the evidence text was identical. Newer versions
+fingerprint the workflow, but the legacy issues remain in the backlog.
+
+This tool groups open `auto-priority` issues by failure type, commit and a
+SHA-256 digest of the evidence block. Within each group it keeps the newest
+issue as the canonical tracker and closes the older duplicates. It only
+considers legacy `<type>-job:<numeric-run-id>` fingerprints; stable workflow
+fingerprints, memory/spec findings, stub findings, hand-written issues and
+issues with comments are left alone.
+
+**Usage:**
+```bash
+# Dry-run: show the groups and what would close
+GITHUB_TOKEN=... node scripts/reconcile-ci-issues.js --repo cogpy/crystalcog
+
+# Apply the consolidation (comments first, then closes)
+GITHUB_TOKEN=... node scripts/reconcile-ci-issues.js --repo cogpy/crystalcog --apply
+
+# Cap a run, or include duplicates that already have comments
+GITHUB_TOKEN=... node scripts/reconcile-ci-issues.js --apply --max-close 25
+GITHUB_TOKEN=... node scripts/reconcile-ci-issues.js --apply --include-commented
+```
+
+Dry-run is the default. The closure comment points at the canonical issue and
+states explicitly that consolidation does not claim the underlying failure is
+resolved.
+
 ### `validation/test_nlp_structure.sh` - NLP Module Structure Validation
 Comprehensive validation script for the Natural Language Processing (NLP) module structure, dependencies, and integration.
 
