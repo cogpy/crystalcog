@@ -105,10 +105,29 @@ function componentFromPath(filePath) {
   return parts[0] || 'repo';
 }
 
+// Stub fingerprints must survive unrelated line shifts above the marker.
+// Hash the marker text and a per-file occurrence index instead of the line
+// number; otherwise every edit that moves a TODO opens a duplicate issue.
+function normalizeStubDetail(detail) {
+  return detail.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function stubFingerprint(fileRel, kind, detail, occurrence) {
+  return `stub:${fileRel}:${kind}:${hash(normalizeStubDetail(detail))}:${occurrence}`;
+}
+
 function scanIncompleteStubs() {
   const findings = [];
   const dirs = ['src', 'spec', 'examples', 'tools'].map((d) => path.join(ROOT, d));
   const files = dirs.flatMap((d) => walkFiles(d, ['.cr']));
+  const occurrences = new Map();
+
+  function nextOccurrence(fileRel, kind, detail) {
+    const key = `${fileRel}\0${kind}\0${normalizeStubDetail(detail)}`;
+    const count = (occurrences.get(key) || 0) + 1;
+    occurrences.set(key, count);
+    return count;
+  }
 
   for (const file of files) {
     const content = fs.readFileSync(file, 'utf8');
@@ -121,15 +140,18 @@ function scanIncompleteStubs() {
 
       // Disabled require only when nearby comment indicates intentional disable/TODO
       if (DISABLED_REQUIRE_RE.test(line) && DISABLED_REQUIRE_CONTEXT_RE.test(prev + ' ' + line)) {
+        const detail = line.trim().slice(0, 200);
         findings.push({
           type: 'incomplete_stub',
           kind: 'disabled-require',
           priority: 'high',
           file: fileRel,
           line: i + 1,
-          detail: line.trim().slice(0, 200),
+          detail,
           component: componentFromPath(fileRel),
-          fingerprint: `stub:${fileRel}:${i + 1}:disabled-require`,
+          fingerprint: stubFingerprint(
+            fileRel, 'disabled-require', detail, nextOccurrence(fileRel, 'disabled-require', detail)
+          ),
           title: `[Stub] Incomplete: ${fileRel}:${i + 1}`,
         });
         continue;
@@ -152,7 +174,12 @@ function scanIncompleteStubs() {
           line: i + 1,
           detail,
           component: componentFromPath(fileRel),
-          fingerprint: `stub:${fileRel}:${i + 1}:${pattern.kind}`,
+          fingerprint: stubFingerprint(
+            fileRel,
+            intentional ? 'conditional-stub' : pattern.kind,
+            detail,
+            nextOccurrence(fileRel, intentional ? 'conditional-stub' : pattern.kind, detail)
+          ),
           title: `[Stub] ${intentional ? 'Conditional' : 'Incomplete'}: ${fileRel}:${i + 1}`,
         });
         break;
@@ -904,7 +931,11 @@ async function main() {
   console.log('\nDone:', report);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
+
+module.exports = { normalizeStubDetail, stubFingerprint };
