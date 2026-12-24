@@ -16,6 +16,30 @@ module CogUtil
       def initialize(@rss_kb, @vsize_kb, @heap_size, @heap_used, @total_allocations, @free_bytes)
       end
 
+      # Build a snapshot from GC counters. `heap_used` is the occupied part of
+      # the current heap, not the cumulative number of bytes the allocator has
+      # handed out since the process started; those are separate quantities
+      # and must not be divided into one another.
+      def self.from_gc_metrics(
+        heap_size : Int64,
+        free_bytes : Int64,
+        total_allocations : Int64,
+        rss_kb : Int64 = 0_i64,
+        vsize_kb : Int64 = 0_i64,
+      ) : SystemMemoryInfo
+        heap_size = 0_i64 if heap_size < 0
+        free_bytes = free_bytes.clamp(0_i64, heap_size)
+        total_allocations = 0_i64 if total_allocations < 0
+        SystemMemoryInfo.new(
+          rss_kb: rss_kb,
+          vsize_kb: vsize_kb,
+          heap_size: heap_size,
+          heap_used: heap_size - free_bytes,
+          total_allocations: total_allocations,
+          free_bytes: free_bytes
+        )
+      end
+
       # Bytes held by live objects (meaningful right after a collection)
       def live_bytes : Int64
         heap_size - free_bytes
@@ -47,7 +71,11 @@ module CogUtil
       property final_memory : SystemMemoryInfo
       property atom_count : Int32
       property duration_ms : Float64
+      # Retained live bytes per atom, floored at zero. A collection can free
+      # more than the operation retained, so the raw delta is kept separately
+      # in `retained_per_atom` for diagnostics.
       property memory_per_atom : Float64
+      property retained_per_atom : Float64
       property memory_efficiency : Float64
       # Bytes the operation itself allocated, temporaries included, counted
       # by the allocator around the block alone.
@@ -58,11 +86,15 @@ module CogUtil
         # Both snapshots are taken after a collection, so this is what the
         # operation retained; process RSS also moves with page granularity,
         # heap expansion and other fibers, which made it too noisy to compare.
-        @memory_per_atom = if @atom_count > 0
-                             (@final_memory.live_bytes - @initial_memory.live_bytes).to_f / @atom_count.to_f
-                           else
-                             0.0
-                           end
+        # The signed value is useful for diagnosing reclamation, but a
+        # "negative retained cost" is not a meaningful efficiency result.
+        live_delta = @final_memory.live_bytes - @initial_memory.live_bytes
+        @retained_per_atom = if @atom_count > 0
+                               live_delta.to_f / @atom_count.to_f
+                             else
+                               0.0
+                             end
+        @memory_per_atom = @retained_per_atom < 0.0 ? 0.0 : @retained_per_atom
         @memory_efficiency = @final_memory.memory_efficiency
       end
 
@@ -105,13 +137,12 @@ module CogUtil
         vsize_kb = gc_stats.heap_size // 1024
       end
 
-      SystemMemoryInfo.new(
-        rss_kb: rss_kb.to_i64,
-        vsize_kb: vsize_kb.to_i64,
+      SystemMemoryInfo.from_gc_metrics(
         heap_size: gc_stats.heap_size.to_i64,
-        heap_used: gc_stats.total_bytes.to_i64,
-        total_allocations: gc_stats.total_bytes.to_i64, # Approximation
-        free_bytes: gc_stats.free_bytes.to_i64
+        free_bytes: gc_stats.free_bytes.to_i64,
+        total_allocations: gc_stats.total_bytes.to_i64,
+        rss_kb: rss_kb.to_i64,
+        vsize_kb: vsize_kb.to_i64
       )
     end
 
@@ -197,16 +228,22 @@ module CogUtil
                            memory_per_atom < 4096.0 # Target: < 4KB per atom (CI-compatible)
                          end
 
-      # Heap efficiency can read as 0% before the GC has settled; only require
-      # a high ratio when the runtime reports a meaningful heap size.
-      is_efficient = result.final_memory.heap_size <= 0 || result.memory_efficiency > 50.0
+      meets_performance_target = result.duration_ms < 1000.0 # Target: < 1s
+
+      # Heap occupancy is a diagnostic, not a verdict: a small live set in a
+      # large heap can be perfectly efficient, while a full heap can be full
+      # of garbage. Judge the operation by its retained/allocated cost and
+      # duration; report occupancy separately.
+      is_efficient = meets_cpp_target && meets_performance_target
 
       {
         "meets_cpp_target"         => meets_cpp_target,
         "memory_per_atom"          => memory_per_atom,
+        "retained_per_atom"        => result.retained_per_atom,
+        "allocated_per_atom"       => result.allocated_per_atom,
         "is_efficient"             => is_efficient,
         "memory_efficiency"        => result.memory_efficiency,
-        "meets_performance_target" => result.duration_ms < 1000.0, # Target: < 1s
+        "meets_performance_target" => meets_performance_target,
       }
     end
 
@@ -223,7 +260,8 @@ module CogUtil
           report << "  Duration: #{result.duration_ms.round(2)} ms\n"
           report << "  Atoms processed: #{result.atom_count}\n"
           report << "  Memory increase: #{result.memory_increase_kb} KB\n"
-          report << "  Memory per atom: #{result.memory_per_atom.round(2)} bytes\n"
+          report << "  Retained per atom: #{result.memory_per_atom.round(2)} bytes\n"
+          report << "  Allocated per atom: #{result.allocated_per_atom.round(2)} bytes\n"
           report << "  Memory efficiency: #{result.memory_efficiency.round(1)}%\n"
           report << "  Meets C++ target: #{evaluation["meets_cpp_target"]}\n"
           report << "  Performance rating: #{evaluation["is_efficient"] ? "GOOD" : "NEEDS_IMPROVEMENT"}\n"
