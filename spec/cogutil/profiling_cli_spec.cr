@@ -124,6 +124,30 @@ describe CogUtil::ProfilingCLI do
     CogUtil::ProfilingCLI.new.execute(["benchmark", "--suite", "definitely-not-a-suite", "--iterations", "0"]).should eq(1)
   end
 
+  it "passes a generous retained-memory budget" do
+    CogUtil::ProfilingCLI.new.execute(
+      ["benchmark", "--suite", "memory", "--iterations", "1", "--max-retained-bytes-per-atom", "1048576"]
+    ).should eq(0)
+  end
+
+  it "rejects a non-numeric retained-memory budget" do
+    CogUtil::ProfilingCLI.new.execute(
+      ["benchmark", "--suite", "memory", "--max-retained-bytes-per-atom", "not-a-number"]
+    ).should eq(1)
+  end
+
+  it "rejects a negative retained-memory budget" do
+    CogUtil::ProfilingCLI.new.execute(
+      ["benchmark", "--suite", "memory", "--max-retained-bytes-per-atom", "-1"]
+    ).should eq(1)
+  end
+
+  it "rejects a retained-memory budget for a non-memory suite" do
+    CogUtil::ProfilingCLI.new.execute(
+      ["benchmark", "--suite", "atomspace", "--max-retained-bytes-per-atom", "4096"]
+    ).should eq(1)
+  end
+
   it "keeps compare backward compatible when a regression is detected" do
     baseline_path = cli_temp_path("compare-baseline")
     current_path = cli_temp_path("compare-current")

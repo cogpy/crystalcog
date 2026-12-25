@@ -335,6 +335,48 @@ describe CogUtil::MemoryProfiler do
     end
   end
 
+  describe ".memory_budget_met?" do
+    it "passes at or under an explicit retained-memory budget" do
+      initial = CogUtil::MemoryProfiler::SystemMemoryInfo.new(
+        1000_i64, 2000_i64, 100_i64, 80_i64, 80_i64, 20_i64
+      )
+      # Live heap grows by 2048 bytes for 2 atoms: 1024 bytes/atom.
+      final = CogUtil::MemoryProfiler::SystemMemoryInfo.new(
+        1002_i64, 2000_i64, 2200_i64, 90_i64, 90_i64, 72_i64
+      )
+      result = CogUtil::MemoryProfiler::MemoryBenchmarkResult.new(
+        "within_budget", initial, final, 2, 5.0
+      )
+
+      CogUtil::MemoryProfiler.memory_budget_met?(result, 1024.0).should be_true
+      CogUtil::MemoryProfiler.memory_budget_met?(result, 1023.9).should be_false
+    end
+
+    it "fails closed when the operation measured no atoms" do
+      memory = CogUtil::MemoryProfiler::SystemMemoryInfo.new(
+        1000_i64, 2000_i64, 100_i64, 80_i64, 80_i64, 20_i64
+      )
+      result = CogUtil::MemoryProfiler::MemoryBenchmarkResult.new(
+        "no_atoms", memory, memory, 0, 5.0
+      )
+
+      CogUtil::MemoryProfiler.memory_budget_met?(result, 4096.0).should be_false
+    end
+
+    it "rejects negative and non-finite budgets" do
+      memory = CogUtil::MemoryProfiler::SystemMemoryInfo.new(
+        1000_i64, 2000_i64, 100_i64, 80_i64, 80_i64, 20_i64
+      )
+      result = CogUtil::MemoryProfiler::MemoryBenchmarkResult.new(
+        "valid", memory, memory, 1, 5.0
+      )
+
+      CogUtil::MemoryProfiler.memory_budget_met?(result, -1.0).should be_false
+      CogUtil::MemoryProfiler.memory_budget_met?(result, Float64::NAN).should be_false
+      CogUtil::MemoryProfiler.memory_budget_met?(result, Float64::INFINITY).should be_false
+    end
+  end
+
   describe ".generate_memory_report" do
     it "builds a human-readable report with summary" do
       initial = CogUtil::MemoryProfiler::SystemMemoryInfo.new(

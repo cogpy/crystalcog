@@ -247,6 +247,17 @@ module CogUtil
       }
     end
 
+    # Whether a benchmark result meets an explicit retained-memory budget.
+    # A per-atom budget is undefined when the operation measured no atoms, so
+    # that case fails closed instead of passing vacuously. Negative and
+    # non-finite budgets are rejected rather than treated as unlimited.
+    def self.memory_budget_met?(result : MemoryBenchmarkResult, max_retained_bytes_per_atom : Float64) : Bool
+      return false unless max_retained_bytes_per_atom.finite?
+      return false if max_retained_bytes_per_atom < 0.0
+      return false if result.atom_count <= 0
+      result.memory_per_atom <= max_retained_bytes_per_atom
+    end
+
     # Generate memory comparison report
     def self.generate_memory_report(results : Array(MemoryBenchmarkResult)) : String
       String.build do |report|

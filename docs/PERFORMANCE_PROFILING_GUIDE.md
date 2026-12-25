@@ -80,12 +80,18 @@ The profiling tools include a comprehensive CLI:
 
 # Run built-in benchmarks
 ./tools/profiler benchmark --suite atomspace --iterations 1000
+
+# Gate the memory suite on retained live bytes per atom
+./tools/profiler benchmark --suite memory --iterations 10 --max-retained-bytes-per-atom 4096
 ```
 
 Commands return a non-zero status for missing or unreadable input, malformed
 profile JSON, and unknown benchmark suites. `compare` remains informational by
 default so an existing workflow does not start failing on regressions; add
 `--fail-on-regression` when the comparison should gate a build.
+`--max-retained-bytes-per-atom` applies to the `memory` and `all` suites and
+fails closed: an operation that measured no atoms, a negative budget, or a
+non-finite budget is a failure rather than a pass.
 
 ## Performance Monitoring
 

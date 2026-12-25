@@ -4,6 +4,7 @@ require "./performance_profiler"
 require "./performance_regression"
 require "./optimization_engine"
 require "./performance_monitor"
+require "./memory_profiler"
 
 # Comprehensive performance profiling command-line interface
 # Provides easy access to all profiling and optimization tools
@@ -116,6 +117,10 @@ module CogUtil
 
           parser.on("--iterations N", "Number of iterations") do |n|
             options["iterations"] = n
+          end
+
+          parser.on("--max-retained-bytes-per-atom BYTES", "Fail when retained live bytes per atom exceed BYTES (memory suite only)") do |bytes|
+            options["max_retained_bytes_per_atom"] = bytes
           end
         end
 
@@ -405,27 +410,50 @@ module CogUtil
 
       suite = options["suite"]? || "all"
       iterations = options["iterations"]?.try(&.to_i?) || 10
+      budget_arg = options["max_retained_bytes_per_atom"]?
+      max_retained = budget_arg.try(&.to_f64?)
+
+      if budget_arg && max_retained.nil?
+        puts "Error: --max-retained-bytes-per-atom must be a number".colorize(:red)
+        return false
+      end
+
+      if max_retained && !(max_retained.finite? && max_retained >= 0.0)
+        puts "Error: --max-retained-bytes-per-atom must be a finite, non-negative number".colorize(:red)
+        return false
+      end
+
+      if max_retained && suite != "memory" && suite != "all"
+        puts "Error: --max-retained-bytes-per-atom requires --suite memory or all".colorize(:red)
+        return false
+      end
 
       puts "Running benchmark suite: #{suite}"
       puts "Iterations: #{iterations}"
 
       # Run built-in benchmarks
+      success = true
       case suite
       when "all"
         run_atomspace_benchmarks(iterations)
         run_pln_benchmarks(iterations)
-        run_memory_benchmarks(iterations)
+        success = run_memory_benchmarks(iterations, max_retained)
         run_concurrency_benchmarks(iterations)
       when "atomspace"
         run_atomspace_benchmarks(iterations)
       when "pln"
         run_pln_benchmarks(iterations)
       when "memory"
-        run_memory_benchmarks(iterations)
+        success = run_memory_benchmarks(iterations, max_retained)
       when "concurrent"
         run_concurrency_benchmarks(iterations)
       else
         puts "Unknown benchmark suite: #{suite}".colorize(:red)
+        return false
+      end
+
+      unless success
+        puts "Benchmarks failed the retained-memory budget".colorize(:red)
         return false
       end
 
@@ -657,7 +685,7 @@ module CogUtil
       puts "  checksum: #{acc.round(6)}" if @verbose
     end
 
-    private def run_memory_benchmarks(iterations : Int32)
+    private def run_memory_benchmarks(iterations : Int32, max_retained : Float64? = nil) : Bool
       puts "Running memory allocation benchmarks (#{iterations} iterations)...".colorize(:blue)
       before = GC.stats.total_bytes
       time_samples("allocate 10000 small objects", iterations) do
@@ -666,6 +694,24 @@ module CogUtil
       end
       allocated = GC.stats.total_bytes - before
       puts "  Allocated #{format_bytes(allocated.to_u64)} total".colorize(:green)
+
+      return true unless budget = max_retained
+
+      atom_count = 1000
+      result = MemoryProfiler.benchmark_memory("retained_hash_#{atom_count}") do
+        table = Hash(String, UInt64).new
+        atom_count.times { |k| table["concept_#{k}"] = k.to_u64 }
+        table
+      end
+
+      puts "  Retained live bytes per atom: #{result.memory_per_atom.round(2)} (budget: #{budget.round(2)})"
+      if MemoryProfiler.memory_budget_met?(result, budget)
+        puts "  Retained-memory budget met".colorize(:green)
+        true
+      else
+        puts "  Retained-memory budget exceeded".colorize(:red)
+        false
+      end
     end
 
     private def run_concurrency_benchmarks(iterations : Int32)
