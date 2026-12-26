@@ -258,6 +258,17 @@ module CogUtil
       result.memory_per_atom <= max_retained_bytes_per_atom
     end
 
+    # Whether a benchmark result meets an explicit allocation budget. This is
+    # the allocator traffic around the operation, not the retained live set, so
+    # it catches churn that a retained-memory gate can miss. It uses the same
+    # fail-closed rules as `memory_budget_met?`.
+    def self.allocation_budget_met?(result : MemoryBenchmarkResult, max_allocated_bytes_per_atom : Float64) : Bool
+      return false unless max_allocated_bytes_per_atom.finite?
+      return false if max_allocated_bytes_per_atom < 0.0
+      return false if result.atom_count <= 0
+      result.allocated_per_atom <= max_allocated_bytes_per_atom
+    end
+
     # Generate memory comparison report
     def self.generate_memory_report(results : Array(MemoryBenchmarkResult)) : String
       String.build do |report|

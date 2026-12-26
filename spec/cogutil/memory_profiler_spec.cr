@@ -377,6 +377,45 @@ describe CogUtil::MemoryProfiler do
     end
   end
 
+  describe ".allocation_budget_met?" do
+    it "passes at or under an explicit allocation budget" do
+      memory = CogUtil::MemoryProfiler::SystemMemoryInfo.new(
+        1000_i64, 2000_i64, 100_i64, 80_i64, 80_i64, 20_i64
+      )
+      # 2048 allocated bytes for 2 atoms: 1024 bytes/atom.
+      result = CogUtil::MemoryProfiler::MemoryBenchmarkResult.new(
+        "allocated", memory, memory, 2, 5.0, 2048_i64
+      )
+
+      CogUtil::MemoryProfiler.allocation_budget_met?(result, 1024.0).should be_true
+      CogUtil::MemoryProfiler.allocation_budget_met?(result, 1023.9).should be_false
+    end
+
+    it "fails closed when the operation measured no atoms" do
+      memory = CogUtil::MemoryProfiler::SystemMemoryInfo.new(
+        1000_i64, 2000_i64, 100_i64, 80_i64, 80_i64, 20_i64
+      )
+      result = CogUtil::MemoryProfiler::MemoryBenchmarkResult.new(
+        "no_atoms", memory, memory, 0, 5.0, 2048_i64
+      )
+
+      CogUtil::MemoryProfiler.allocation_budget_met?(result, 4096.0).should be_false
+    end
+
+    it "rejects negative and non-finite budgets" do
+      memory = CogUtil::MemoryProfiler::SystemMemoryInfo.new(
+        1000_i64, 2000_i64, 100_i64, 80_i64, 80_i64, 20_i64
+      )
+      result = CogUtil::MemoryProfiler::MemoryBenchmarkResult.new(
+        "valid", memory, memory, 1, 5.0, 512_i64
+      )
+
+      CogUtil::MemoryProfiler.allocation_budget_met?(result, -1.0).should be_false
+      CogUtil::MemoryProfiler.allocation_budget_met?(result, Float64::NAN).should be_false
+      CogUtil::MemoryProfiler.allocation_budget_met?(result, Float64::INFINITY).should be_false
+    end
+  end
+
   describe ".generate_memory_report" do
     it "builds a human-readable report with summary" do
       initial = CogUtil::MemoryProfiler::SystemMemoryInfo.new(

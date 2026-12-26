@@ -83,15 +83,21 @@ The profiling tools include a comprehensive CLI:
 
 # Gate the memory suite on retained live bytes per atom
 ./tools/profiler benchmark --suite memory --iterations 10 --max-retained-bytes-per-atom 4096
+
+# Gate the same run on allocator traffic as well as retained memory
+./tools/profiler benchmark --suite memory --iterations 10 \
+  --max-retained-bytes-per-atom 4096 --max-allocated-bytes-per-atom 8192
 ```
 
 Commands return a non-zero status for missing or unreadable input, malformed
 profile JSON, and unknown benchmark suites. `compare` remains informational by
 default so an existing workflow does not start failing on regressions; add
 `--fail-on-regression` when the comparison should gate a build.
-`--max-retained-bytes-per-atom` applies to the `memory` and `all` suites and
-fails closed: an operation that measured no atoms, a negative budget, or a
-non-finite budget is a failure rather than a pass.
+`--max-retained-bytes-per-atom` and `--max-allocated-bytes-per-atom` apply to
+the `memory` and `all` suites and fail closed: an operation that measured no
+atoms, a negative budget, or a non-finite budget is a failure rather than a
+pass. The retained budget catches live-set growth; the allocation budget
+catches temporary churn that the live set can hide.
 
 ## Performance Monitoring
 
