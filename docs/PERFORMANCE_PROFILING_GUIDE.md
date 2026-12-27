@@ -87,6 +87,10 @@ The profiling tools include a comprehensive CLI:
 # Gate the same run on allocator traffic as well as retained memory
 ./tools/profiler benchmark --suite memory --iterations 10 \
   --max-retained-bytes-per-atom 4096 --max-allocated-bytes-per-atom 8192
+
+# Write a machine-readable report for artifacts and trend tracking
+./tools/profiler benchmark --suite memory --iterations 10 \
+  --format json --output memory-benchmark.json
 ```
 
 Commands return a non-zero status for missing or unreadable input, malformed
@@ -98,6 +102,12 @@ the `memory` and `all` suites and fail closed: an operation that measured no
 atoms, a negative budget, or a non-finite budget is a failure rather than a
 pass. The retained budget catches live-set growth; the allocation budget
 catches temporary churn that the live set can hide.
+
+`--format json --output FILE` records the same memory result as a versioned
+JSON document (`schema_version`, operation, atom count, duration, retained and
+allocated bytes per atom, and the requested budgets with their pass/fail
+state). The report is written even when a budget fails, so a failing CI run
+still leaves an artifact; the process exit status remains non-zero.
 
 ## Performance Monitoring
 

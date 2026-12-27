@@ -180,6 +180,73 @@ describe CogUtil::ProfilingCLI do
     ).should eq(1)
   end
 
+  it "writes a machine-readable memory benchmark report" do
+    path = cli_temp_path("benchmark-json")
+    begin
+      status = CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "memory", "--iterations", "1",
+         "--format", "json", "--output", path,
+         "--max-retained-bytes-per-atom", "1048576",
+         "--max-allocated-bytes-per-atom", "1048576"]
+      )
+
+      status.should eq(0)
+      data = JSON.parse(File.read(path))
+      data["schema_version"].as_i.should eq(1)
+      data["suite"].as_s.should eq("memory")
+      data["iterations"].as_i.should eq(1)
+      data["result"]["atom_count"].as_i.should eq(1000)
+      data["result"]["retained_bytes_per_atom"].as_f.should be >= 0.0
+      data["result"]["allocated_bytes_per_atom"].as_f.should be >= 0.0
+      data["result"]["retained_budget_met"].as_bool.should be_true
+      data["result"]["allocated_budget_met"].as_bool.should be_true
+    ensure
+      File.delete(path) if File.exists?(path)
+    end
+  end
+
+  it "records null budgets when a JSON report has no budget gate" do
+    path = cli_temp_path("benchmark-json-no-budget")
+    begin
+      CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "memory", "--iterations", "1", "--format", "json", "--output", path]
+      ).should eq(0)
+
+      data = JSON.parse(File.read(path))
+      data["result"]["atom_count"].as_i.should eq(1000)
+      data["result"]["retained_budget_bytes_per_atom"].raw.should be_nil
+      data["result"]["allocated_budget_bytes_per_atom"].raw.should be_nil
+      data["result"]["retained_budget_met"].raw.should be_nil
+      data["result"]["allocated_budget_met"].raw.should be_nil
+    ensure
+      File.delete(path) if File.exists?(path)
+    end
+  end
+
+  it "requires an output file for a JSON benchmark report" do
+    CogUtil::ProfilingCLI.new.execute(
+      ["benchmark", "--suite", "memory", "--format", "json"]
+    ).should eq(1)
+  end
+
+  it "rejects JSON benchmark reports for non-memory suites" do
+    CogUtil::ProfilingCLI.new.execute(
+      ["benchmark", "--suite", "atomspace", "--format", "json", "--output", "/tmp/unused.json"]
+    ).should eq(1)
+  end
+
+  it "rejects an unknown benchmark format" do
+    CogUtil::ProfilingCLI.new.execute(
+      ["benchmark", "--suite", "memory", "--format", "yaml", "--output", "/tmp/unused.yaml"]
+    ).should eq(1)
+  end
+
+  it "rejects an output file without the JSON format" do
+    CogUtil::ProfilingCLI.new.execute(
+      ["benchmark", "--suite", "memory", "--output", "/tmp/unused.json"]
+    ).should eq(1)
+  end
+
   it "keeps compare backward compatible when a regression is detected" do
     baseline_path = cli_temp_path("compare-baseline")
     current_path = cli_temp_path("compare-current")
