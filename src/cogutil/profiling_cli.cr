@@ -1,9 +1,11 @@
 require "option_parser"
 require "colorize"
+require "json"
 require "./performance_profiler"
 require "./performance_regression"
 require "./optimization_engine"
 require "./performance_monitor"
+require "./memory_profiler"
 
 # Comprehensive performance profiling command-line interface
 # Provides easy access to all profiling and optimization tools
@@ -116,6 +118,22 @@ module CogUtil
 
           parser.on("--iterations N", "Number of iterations") do |n|
             options["iterations"] = n
+          end
+
+          parser.on("--max-retained-bytes-per-atom BYTES", "Fail when retained live bytes per atom exceed BYTES (memory suite only)") do |bytes|
+            options["max_retained_bytes_per_atom"] = bytes
+          end
+
+          parser.on("--max-allocated-bytes-per-atom BYTES", "Fail when allocated bytes per atom exceed BYTES (memory suite only)") do |bytes|
+            options["max_allocated_bytes_per_atom"] = bytes
+          end
+
+          parser.on("--format FORMAT", "Benchmark output format (text, json)") do |format|
+            options["format"] = format
+          end
+
+          parser.on("--output FILE", "Write the JSON benchmark report to FILE") do |file|
+            options["output"] = file
           end
         end
 
@@ -405,27 +423,93 @@ module CogUtil
 
       suite = options["suite"]? || "all"
       iterations = options["iterations"]?.try(&.to_i?) || 10
+      format = options["format"]? || "text"
+      output = options["output"]?
+      retained_arg = options["max_retained_bytes_per_atom"]?
+      max_retained = retained_arg.try(&.to_f64?)
+      allocated_arg = options["max_allocated_bytes_per_atom"]?
+      max_allocated = allocated_arg.try(&.to_f64?)
+
+      if format != "text" && format != "json"
+        puts "Error: --format must be text or json".colorize(:red)
+        return false
+      end
+
+      if format == "json"
+        if suite != "memory"
+          puts "Error: --format json requires --suite memory".colorize(:red)
+          return false
+        end
+        unless output
+          puts "Error: --format json requires --output FILE".colorize(:red)
+          return false
+        end
+      elsif output
+        puts "Error: --output requires --format json".colorize(:red)
+        return false
+      end
+
+      if retained_arg && max_retained.nil?
+        puts "Error: --max-retained-bytes-per-atom must be a number".colorize(:red)
+        return false
+      end
+
+      if allocated_arg && max_allocated.nil?
+        puts "Error: --max-allocated-bytes-per-atom must be a number".colorize(:red)
+        return false
+      end
+
+      if max_retained && !(max_retained.finite? && max_retained >= 0.0)
+        puts "Error: --max-retained-bytes-per-atom must be a finite, non-negative number".colorize(:red)
+        return false
+      end
+
+      if max_allocated && !(max_allocated.finite? && max_allocated >= 0.0)
+        puts "Error: --max-allocated-bytes-per-atom must be a finite, non-negative number".colorize(:red)
+        return false
+      end
+
+      if (max_retained || max_allocated) && suite != "memory" && suite != "all"
+        puts "Error: memory budget flags require --suite memory or all".colorize(:red)
+        return false
+      end
 
       puts "Running benchmark suite: #{suite}"
       puts "Iterations: #{iterations}"
 
       # Run built-in benchmarks
+      memory_result : MemoryProfiler::MemoryBenchmarkResult? = nil
+      success = true
       case suite
       when "all"
         run_atomspace_benchmarks(iterations)
         run_pln_benchmarks(iterations)
-        run_memory_benchmarks(iterations)
+        success, memory_result = run_memory_benchmarks(iterations, max_retained, max_allocated)
         run_concurrency_benchmarks(iterations)
       when "atomspace"
         run_atomspace_benchmarks(iterations)
       when "pln"
         run_pln_benchmarks(iterations)
       when "memory"
-        run_memory_benchmarks(iterations)
+        success, memory_result = run_memory_benchmarks(iterations, max_retained, max_allocated, format == "json")
       when "concurrent"
         run_concurrency_benchmarks(iterations)
       else
         puts "Unknown benchmark suite: #{suite}".colorize(:red)
+        return false
+      end
+
+      if format == "json"
+        if result = memory_result
+          write_benchmark_json(output.not_nil!, result, iterations, max_retained, max_allocated)
+        else
+          puts "Error: no memory benchmark result to export".colorize(:red)
+          return false
+        end
+      end
+
+      unless success
+        puts "Benchmarks failed a memory budget".colorize(:red)
         return false
       end
 
@@ -657,7 +741,7 @@ module CogUtil
       puts "  checksum: #{acc.round(6)}" if @verbose
     end
 
-    private def run_memory_benchmarks(iterations : Int32)
+    private def run_memory_benchmarks(iterations : Int32, max_retained : Float64? = nil, max_allocated : Float64? = nil, capture : Bool = false) : {Bool, MemoryProfiler::MemoryBenchmarkResult?}
       puts "Running memory allocation benchmarks (#{iterations} iterations)...".colorize(:blue)
       before = GC.stats.total_bytes
       time_samples("allocate 10000 small objects", iterations) do
@@ -666,6 +750,78 @@ module CogUtil
       end
       allocated = GC.stats.total_bytes - before
       puts "  Allocated #{format_bytes(allocated.to_u64)} total".colorize(:green)
+
+      return {true, nil} unless max_retained || max_allocated || capture
+
+      atom_count = 1000
+      result = MemoryProfiler.benchmark_memory("retained_hash_#{atom_count}") do
+        table = Hash(String, UInt64).new
+        atom_count.times { |k| table["concept_#{k}"] = k.to_u64 }
+        table
+      end
+
+      puts "  Retained live bytes per atom: #{result.memory_per_atom.round(2)}" +
+           (max_retained ? " (budget: #{max_retained.round(2)})" : "")
+      puts "  Allocated bytes per atom: #{result.allocated_per_atom.round(2)}" +
+           (max_allocated ? " (budget: #{max_allocated.round(2)})" : "")
+
+      retained_met = if budget = max_retained
+                       MemoryProfiler.memory_budget_met?(result, budget)
+                     else
+                       true
+                     end
+      allocated_met = if budget = max_allocated
+                        MemoryProfiler.allocation_budget_met?(result, budget)
+                      else
+                        true
+                      end
+
+      if retained_met && allocated_met
+        puts "  Memory budgets met".colorize(:green)
+        {true, result}
+      else
+        exceeded = [] of String
+        exceeded << "retained" unless retained_met
+        exceeded << "allocated" unless allocated_met
+        puts "  Memory budget exceeded: #{exceeded.join(", ")}".colorize(:red)
+        {false, result}
+      end
+    end
+
+    private def write_benchmark_json(path : String, result : MemoryProfiler::MemoryBenchmarkResult, iterations : Int32, max_retained : Float64?, max_allocated : Float64?)
+      File.open(path, "w") do |file|
+        JSON.build(file) do |json|
+          json.object do
+            json.field "schema_version", 1
+            json.field "generated_at", Time.utc.to_rfc3339
+            json.field "suite", "memory"
+            json.field "iterations", iterations
+            json.field "result" do
+              json.object do
+                json.field "operation", result.operation
+                json.field "atom_count", result.atom_count
+                json.field "duration_ms", result.duration_ms
+                json.field "retained_bytes_per_atom", result.memory_per_atom
+                json.field "allocated_bytes", result.allocated_bytes
+                json.field "allocated_bytes_per_atom", result.allocated_per_atom
+                json.field "retained_budget_bytes_per_atom", max_retained
+                json.field "allocated_budget_bytes_per_atom", max_allocated
+                if budget = max_retained
+                  json.field "retained_budget_met", MemoryProfiler.memory_budget_met?(result, budget)
+                else
+                  json.field "retained_budget_met", nil
+                end
+                if budget = max_allocated
+                  json.field "allocated_budget_met", MemoryProfiler.allocation_budget_met?(result, budget)
+                else
+                  json.field "allocated_budget_met", nil
+                end
+              end
+            end
+          end
+        end
+      end
+      puts "Benchmark report written to #{path}".colorize(:green)
     end
 
     private def run_concurrency_benchmarks(iterations : Int32)
