@@ -61,7 +61,11 @@ jobs:
       - name: Check syntax and failure-evidence regressions
         run: |
           node --check scripts/generate-priority-issues.js
-          node --test scripts/generate-priority-issues.test.js
+          node --check scripts/reconcile-stub-issues.js
+          node --check scripts/reconcile-ci-issues.js
+          node --test scripts/generate-priority-issues.test.js \
+            scripts/reconcile-stub-issues.test.js \
+            scripts/reconcile-ci-issues.test.js
 
   validate-comprehensive-test-gates:
     name: Validate Comprehensive Test Gates
