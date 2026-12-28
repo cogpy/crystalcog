@@ -15,6 +15,37 @@ def cli_temp_path(label : String) : String
   File.join(Dir.tempdir, "crystalcog-profiling-cli-#{label}-#{Process.pid}-#{Random.rand(1_000_000)}.json")
 end
 
+def write_cli_benchmark_report(
+  path : String,
+  retained : Float64,
+  allocated : Float64,
+  atom_count : Int32 = 1000,
+  operation : String = "retained_hash_1000",
+)
+  File.write(path, JSON.build do |json|
+    json.object do
+      json.field "schema_version", 1
+      json.field "generated_at", "2026-12-28T09:00:00Z"
+      json.field "suite", "memory"
+      json.field "iterations", 10
+      json.field "result" do
+        json.object do
+          json.field "operation", operation
+          json.field "atom_count", atom_count
+          json.field "duration_ms", 12.5
+          json.field "retained_bytes_per_atom", retained
+          json.field "allocated_bytes", allocated * atom_count
+          json.field "allocated_bytes_per_atom", allocated
+          json.field "retained_budget_bytes_per_atom", nil
+          json.field "allocated_budget_bytes_per_atom", nil
+          json.field "retained_budget_met", nil
+          json.field "allocated_budget_met", nil
+        end
+      end
+    end
+  end)
+end
+
 describe CogUtil::ProfilingCLI do
   it "can be instantiated" do
     cli = CogUtil::ProfilingCLI.new
@@ -223,6 +254,20 @@ describe CogUtil::ProfilingCLI do
     end
   end
 
+  it "records at least one iteration in a JSON report" do
+    path = cli_temp_path("benchmark-json-zero-iterations")
+    begin
+      CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "memory", "--iterations", "0", "--format", "json", "--output", path]
+      ).should eq(0)
+
+      data = JSON.parse(File.read(path))
+      data["iterations"].as_i.should eq(1)
+    ensure
+      File.delete(path) if File.exists?(path)
+    end
+  end
+
   it "requires an output file for a JSON benchmark report" do
     CogUtil::ProfilingCLI.new.execute(
       ["benchmark", "--suite", "memory", "--format", "json"]
@@ -284,6 +329,120 @@ describe CogUtil::ProfilingCLI do
       write_cli_profile(current_path, 0.01)
 
       CogUtil::ProfilingCLI.new.execute(["compare", "--baseline", baseline_path, "--current", current_path, "--fail-on-regression"]).should eq(0)
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+      File.delete(current_path) if File.exists?(current_path)
+    end
+  end
+
+  it "passes a gated benchmark comparison within the default threshold" do
+    baseline_path = cli_temp_path("benchmark-stable-baseline")
+    current_path = cli_temp_path("benchmark-stable-current")
+    begin
+      write_cli_benchmark_report(baseline_path, 90.0, 210.0)
+      write_cli_benchmark_report(current_path, 91.0, 212.0)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["compare", "--baseline", baseline_path, "--current", current_path, "--fail-on-regression"]
+      ).should eq(0)
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+      File.delete(current_path) if File.exists?(current_path)
+    end
+  end
+
+  it "fails a benchmark comparison when retained memory regresses" do
+    baseline_path = cli_temp_path("benchmark-regressed-baseline")
+    current_path = cli_temp_path("benchmark-regressed-current")
+    begin
+      write_cli_benchmark_report(baseline_path, 90.0, 210.0)
+      write_cli_benchmark_report(current_path, 100.0, 210.0)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["compare", "--baseline", baseline_path, "--current", current_path, "--fail-on-regression"]
+      ).should eq(1)
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+      File.delete(current_path) if File.exists?(current_path)
+    end
+  end
+
+  it "keeps a benchmark comparison informational without --fail-on-regression" do
+    baseline_path = cli_temp_path("benchmark-informational-baseline")
+    current_path = cli_temp_path("benchmark-informational-current")
+    begin
+      write_cli_benchmark_report(baseline_path, 90.0, 210.0)
+      write_cli_benchmark_report(current_path, 100.0, 210.0)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["compare", "--baseline", baseline_path, "--current", current_path]
+      ).should eq(0)
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+      File.delete(current_path) if File.exists?(current_path)
+    end
+  end
+
+  it "honors a wider benchmark regression threshold" do
+    baseline_path = cli_temp_path("benchmark-wide-baseline")
+    current_path = cli_temp_path("benchmark-wide-current")
+    begin
+      write_cli_benchmark_report(baseline_path, 90.0, 210.0)
+      write_cli_benchmark_report(current_path, 100.0, 210.0)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["compare", "--baseline", baseline_path, "--current", current_path,
+         "--max-regression-percent", "20", "--fail-on-regression"]
+      ).should eq(0)
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+      File.delete(current_path) if File.exists?(current_path)
+    end
+  end
+
+  it "rejects an invalid benchmark regression threshold" do
+    baseline_path = cli_temp_path("benchmark-invalid-threshold-baseline")
+    current_path = cli_temp_path("benchmark-invalid-threshold-current")
+    begin
+      write_cli_benchmark_report(baseline_path, 90.0, 210.0)
+      write_cli_benchmark_report(current_path, 90.0, 210.0)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["compare", "--baseline", baseline_path, "--current", current_path,
+         "--max-regression-percent", "-1"]
+      ).should eq(1)
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+      File.delete(current_path) if File.exists?(current_path)
+    end
+  end
+
+  it "rejects a benchmark comparison with a malformed report" do
+    baseline_path = cli_temp_path("benchmark-malformed-baseline")
+    current_path = cli_temp_path("benchmark-malformed-current")
+    begin
+      write_cli_benchmark_report(baseline_path, 90.0, 210.0)
+      File.write(current_path, "not json")
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["compare", "--baseline", baseline_path, "--current", current_path]
+      ).should eq(1)
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+      File.delete(current_path) if File.exists?(current_path)
+    end
+  end
+
+  it "rejects a benchmark comparison with different workloads" do
+    baseline_path = cli_temp_path("benchmark-workload-baseline")
+    current_path = cli_temp_path("benchmark-workload-current")
+    begin
+      write_cli_benchmark_report(baseline_path, 90.0, 210.0, operation: "retained_hash_1000")
+      write_cli_benchmark_report(current_path, 90.0, 210.0, operation: "other_workload")
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["compare", "--baseline", baseline_path, "--current", current_path]
+      ).should eq(1)
     ensure
       File.delete(baseline_path) if File.exists?(baseline_path)
       File.delete(current_path) if File.exists?(current_path)

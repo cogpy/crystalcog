@@ -91,6 +91,11 @@ The profiling tools include a comprehensive CLI:
 # Write a machine-readable report for artifacts and trend tracking
 ./tools/profiler benchmark --suite memory --iterations 10 \
   --format json --output memory-benchmark.json
+
+# Compare a new memory report against a known-good baseline
+./tools/profiler compare --baseline memory-baseline.json \
+  --current memory-benchmark.json --max-regression-percent 5 \
+  --fail-on-regression
 ```
 
 Commands return a non-zero status for missing or unreadable input, malformed
@@ -108,6 +113,17 @@ JSON document (`schema_version`, operation, atom count, duration, retained and
 allocated bytes per atom, and the requested budgets with their pass/fail
 state). The report is written even when a budget fails, so a failing CI run
 still leaves an artifact; the process exit status remains non-zero.
+
+`compare` accepts two of those `schema_version: 1` memory reports in addition
+to profile-session exports. Benchmark comparisons require the same operation
+and atom count in both reports, and compare `retained_bytes_per_atom` and
+`allocated_bytes_per_atom` against the baseline. `--max-regression-percent`
+sets the allowed increase (default 5%; must be finite and non-negative), while
+`--fail-on-regression` turns a detected regression into a non-zero exit. A
+zero baseline is treated as a regression when the current value grows;
+duration is printed for context but is not gated because it is noisier than
+the byte-per-atom metrics. Without `--fail-on-regression`, benchmark
+comparisons remain informational.
 
 ## Performance Monitoring
 

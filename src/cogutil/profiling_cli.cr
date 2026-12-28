@@ -6,6 +6,7 @@ require "./performance_regression"
 require "./optimization_engine"
 require "./performance_monitor"
 require "./memory_profiler"
+require "./benchmark_report"
 
 # Comprehensive performance profiling command-line interface
 # Provides easy access to all profiling and optimization tools
@@ -102,6 +103,10 @@ module CogUtil
 
           parser.on("--current FILE", "Current performance data") do |file|
             options["current"] = file
+          end
+
+          parser.on("--max-regression-percent PERCENT", "Maximum allowed regression for memory benchmark reports (default: 5)") do |percent|
+            options["max_regression_percent"] = percent
           end
 
           parser.on("--fail-on-regression", "Exit non-zero when a regression is detected") do
@@ -384,14 +389,49 @@ module CogUtil
         return false
       end
 
+      threshold_arg = options["max_regression_percent"]?
+      threshold = threshold_arg.try(&.to_f64?) || 5.0
+      if threshold_arg && threshold.nil?
+        puts "Error: --max-regression-percent must be a number".colorize(:red)
+        return false
+      end
+      unless threshold.finite? && threshold >= 0.0
+        puts "Error: --max-regression-percent must be a finite, non-negative number".colorize(:red)
+        return false
+      end
+
+      baseline_content = File.read(baseline_file)
+      current_content = File.read(current_file)
+      baseline_benchmark = CogUtil::BenchmarkReport.benchmark_document?(baseline_content)
+      current_benchmark = CogUtil::BenchmarkReport.benchmark_document?(current_content)
+      if baseline_benchmark || current_benchmark
+        unless baseline_benchmark && current_benchmark
+          puts "Error: both files must be schema_version #{CogUtil::BenchmarkReport::SCHEMA_VERSION} memory benchmark reports".colorize(:red)
+          return false
+        end
+        return compare_benchmark_reports(
+          baseline_file,
+          current_file,
+          baseline_content,
+          current_content,
+          threshold,
+          !options["fail_on_regression"]?.nil?
+        )
+      end
+
+      if threshold_arg
+        puts "Error: --max-regression-percent requires memory benchmark reports".colorize(:red)
+        return false
+      end
+
       puts "Comparing #{current_file} against baseline #{baseline_file}..."
 
       # Initialize regression detector
       @regression_detector = PerformanceRegression.new
 
-      baseline = load_session(baseline_file)
+      baseline = load_session_content(baseline_file, baseline_content)
       return false unless baseline
-      current = load_session(current_file)
+      current = load_session_content(current_file, current_content)
       return false unless current
       regressions = @regression_detector.not_nil!.compare_sessions(baseline, current)
 
@@ -418,11 +458,52 @@ module CogUtil
       true
     end
 
+    private def compare_benchmark_reports(
+      baseline_file : String,
+      current_file : String,
+      baseline_content : String,
+      current_content : String,
+      max_regression_percent : Float64,
+      fail_on_regression : Bool,
+    ) : Bool
+      baseline = CogUtil::BenchmarkReport.parse(baseline_content)
+      current = CogUtil::BenchmarkReport.parse(current_content)
+      comparisons = current.comparisons_against(baseline, max_regression_percent)
+
+      puts "Comparing #{current_file} against benchmark baseline #{baseline_file}..."
+      puts "  operation: #{current.operation} (#{current.atom_count} atoms, #{current.iterations} iterations)"
+      puts "  max allowed regression: #{max_regression_percent.round(2)}%"
+      puts "  duration: #{baseline.duration_ms.round(3)}ms -> #{current.duration_ms.round(3)}ms (informational)"
+
+      comparisons.each do |comparison|
+        change = comparison.change_percent
+        change_text = change ? "#{change.round(2)}%" : "n/a (zero baseline)"
+        status = comparison.regressed? ? "REGRESSED" : "ok"
+        puts "  #{comparison.metric}: #{comparison.baseline.round(2)} -> #{comparison.current.round(2)} (#{change_text}) #{status}"
+      end
+
+      regressions = comparisons.select(&.regressed?)
+      if regressions.any?
+        puts "Memory benchmark regressions: #{regressions.size}".colorize(:red)
+        if fail_on_regression
+          puts "Failing because --fail-on-regression was requested".colorize(:red)
+          return false
+        end
+      else
+        puts "✅ No memory benchmark regressions detected!".colorize(:green)
+      end
+      true
+    rescue ex : ArgumentError
+      puts "Error: #{ex.message}".colorize(:red)
+      false
+    end
+
     private def run_benchmarks(options : Hash(String, String)) : Bool
       puts "🏃 Running Performance Benchmarks".colorize(:blue)
 
       suite = options["suite"]? || "all"
       iterations = options["iterations"]?.try(&.to_i?) || 10
+      iterations = 1 if iterations < 1
       format = options["format"]? || "text"
       output = options["output"]?
       retained_arg = options["max_retained_bytes_per_atom"]?
@@ -636,7 +717,11 @@ module CogUtil
         puts "Error: #{filename} not found".colorize(:red)
         return nil
       end
-      session = PerformanceProfiler::Session.from_export(File.read(filename))
+      load_session_content(filename, File.read(filename))
+    end
+
+    private def load_session_content(filename : String, content : String) : PerformanceProfiler::Session?
+      session = PerformanceProfiler::Session.from_export(content)
       if session.all_metrics.empty?
         puts "Warning: #{filename} contains no metrics".colorize(:yellow)
       end
