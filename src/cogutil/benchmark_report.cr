@@ -107,6 +107,11 @@ module CogUtil
           "benchmark atom counts differ: baseline #{baseline.atom_count}, current #{@atom_count}"
         )
       end
+      unless @iterations == baseline.iterations
+        raise ArgumentError.new(
+          "benchmark iteration counts differ: baseline #{baseline.iterations}, current #{@iterations}"
+        )
+      end
 
       [
         BenchmarkComparison.new("retained_bytes_per_atom", baseline.retained_bytes_per_atom, @retained_bytes_per_atom, max_regression_percent),

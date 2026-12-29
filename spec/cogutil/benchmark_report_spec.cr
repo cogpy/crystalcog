@@ -142,6 +142,15 @@ describe CogUtil::BenchmarkReport do
     end
   end
 
+  it "rejects comparison of different iteration counts" do
+    baseline = CogUtil::BenchmarkReport.parse(benchmark_report_json(iterations: 10))
+    current = CogUtil::BenchmarkReport.parse(benchmark_report_json(iterations: 1))
+
+    expect_raises(ArgumentError, /iteration counts differ/) do
+      current.comparisons_against(baseline, 5.0)
+    end
+  end
+
   it "rejects an invalid regression threshold" do
     baseline = CogUtil::BenchmarkReport.parse(benchmark_report_json)
     current = CogUtil::BenchmarkReport.parse(benchmark_report_json)

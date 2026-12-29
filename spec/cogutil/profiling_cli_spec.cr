@@ -21,13 +21,14 @@ def write_cli_benchmark_report(
   allocated : Float64,
   atom_count : Int32 = 1000,
   operation : String = "retained_hash_1000",
+  iterations : Int32 = 10,
 )
   File.write(path, JSON.build do |json|
     json.object do
       json.field "schema_version", 1
       json.field "generated_at", "2026-12-28T09:00:00Z"
       json.field "suite", "memory"
-      json.field "iterations", 10
+      json.field "iterations", iterations
       json.field "result" do
         json.object do
           json.field "operation", operation
@@ -446,6 +447,104 @@ describe CogUtil::ProfilingCLI do
     ensure
       File.delete(baseline_path) if File.exists?(baseline_path)
       File.delete(current_path) if File.exists?(current_path)
+    end
+  end
+
+  it "passes a one-shot benchmark gate with a generous baseline" do
+    baseline_path = cli_temp_path("benchmark-oneshot-generous-baseline")
+    begin
+      write_cli_benchmark_report(baseline_path, 1_000_000.0, 1_000_000.0, iterations: 1)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "memory", "--iterations", "1",
+         "--baseline", baseline_path, "--fail-on-regression"]
+      ).should eq(0)
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+    end
+  end
+
+  it "fails a one-shot benchmark gate against a low baseline" do
+    baseline_path = cli_temp_path("benchmark-oneshot-low-baseline")
+    begin
+      write_cli_benchmark_report(baseline_path, 1.0, 1.0, iterations: 1)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "memory", "--iterations", "1",
+         "--baseline", baseline_path, "--fail-on-regression"]
+      ).should eq(1)
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+    end
+  end
+
+  it "keeps a one-shot benchmark comparison informational without --fail-on-regression" do
+    baseline_path = cli_temp_path("benchmark-oneshot-informational-baseline")
+    begin
+      write_cli_benchmark_report(baseline_path, 1.0, 1.0, iterations: 1)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "memory", "--iterations", "1", "--baseline", baseline_path]
+      ).should eq(0)
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+    end
+  end
+
+  it "rejects a one-shot baseline for a non-memory suite" do
+    baseline_path = cli_temp_path("benchmark-oneshot-nonmemory-baseline")
+    begin
+      write_cli_benchmark_report(baseline_path, 90.0, 210.0)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "atomspace", "--baseline", baseline_path]
+      ).should eq(1)
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+    end
+  end
+
+  it "rejects a missing one-shot baseline file" do
+    CogUtil::ProfilingCLI.new.execute(
+      ["benchmark", "--suite", "memory", "--iterations", "1", "--baseline", "/tmp/does-not-exist-baseline.json"]
+    ).should eq(1)
+  end
+
+  it "rejects a one-shot baseline with mismatched iterations" do
+    baseline_path = cli_temp_path("benchmark-oneshot-iterations-baseline")
+    begin
+      write_cli_benchmark_report(baseline_path, 90.0, 210.0, iterations: 10)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "memory", "--iterations", "1", "--baseline", baseline_path]
+      ).should eq(1)
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+    end
+  end
+
+  it "rejects benchmark regression flags without a baseline" do
+    CogUtil::ProfilingCLI.new.execute(
+      ["benchmark", "--suite", "memory", "--iterations", "1", "--fail-on-regression"]
+    ).should eq(1)
+  end
+
+  it "writes a JSON report while passing a one-shot benchmark gate" do
+    baseline_path = cli_temp_path("benchmark-oneshot-json-baseline")
+    report_path = cli_temp_path("benchmark-oneshot-json-report")
+    begin
+      write_cli_benchmark_report(baseline_path, 1_000_000.0, 1_000_000.0, iterations: 1)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "memory", "--iterations", "1",
+         "--baseline", baseline_path, "--format", "json", "--output", report_path]
+      ).should eq(0)
+
+      data = JSON.parse(File.read(report_path))
+      data["iterations"].as_i.should eq(1)
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+      File.delete(report_path) if File.exists?(report_path)
     end
   end
 end
