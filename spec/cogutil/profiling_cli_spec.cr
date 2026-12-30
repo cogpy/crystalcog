@@ -547,4 +547,124 @@ describe CogUtil::ProfilingCLI do
       File.delete(report_path) if File.exists?(report_path)
     end
   end
+
+  it "writes a passing JSON comparison artifact for a one-shot gate" do
+    baseline_path = cli_temp_path("benchmark-comparison-artifact-baseline")
+    comparison_path = cli_temp_path("benchmark-comparison-artifact-output")
+    begin
+      write_cli_benchmark_report(baseline_path, 1_000_000.0, 1_000_000.0, iterations: 1)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "memory", "--iterations", "1",
+         "--baseline", baseline_path, "--comparison-output", comparison_path]
+      ).should eq(0)
+
+      data = JSON.parse(File.read(comparison_path))
+      data["schema_version"].as_i.should eq(1)
+      data["operation"].as_s.should eq("retained_hash_1000")
+      data["atom_count"].as_i.should eq(1000)
+      data["iterations"].as_i.should eq(1)
+      data["max_regression_percent"].as_f.should eq(5.0)
+      data["metrics"].as_a.size.should eq(2)
+      data["regressions"].as_i.should eq(0)
+      data["passed"].as_bool.should be_true
+      data["enforced"].as_bool.should be_false
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+      File.delete(comparison_path) if File.exists?(comparison_path)
+    end
+  end
+
+  it "writes a failing JSON comparison artifact when the gate is enforced" do
+    baseline_path = cli_temp_path("benchmark-comparison-artifact-failing-baseline")
+    comparison_path = cli_temp_path("benchmark-comparison-artifact-failing-output")
+    begin
+      write_cli_benchmark_report(baseline_path, 1.0, 1.0, iterations: 1)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "memory", "--iterations", "1",
+         "--baseline", baseline_path, "--comparison-output", comparison_path,
+         "--fail-on-regression"]
+      ).should eq(1)
+
+      data = JSON.parse(File.read(comparison_path))
+      data["regressions"].as_i.should be >= 1
+      data["passed"].as_bool.should be_false
+      data["enforced"].as_bool.should be_true
+      allocated = data["metrics"].as_a.find { |metric| metric["metric"].as_s == "allocated_bytes_per_atom" }
+      allocated.should_not be_nil
+      allocated.not_nil!["regressed"].as_bool.should be_true
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+      File.delete(comparison_path) if File.exists?(comparison_path)
+    end
+  end
+
+  it "writes an informational failing comparison artifact without enforcing it" do
+    baseline_path = cli_temp_path("benchmark-comparison-artifact-informational-baseline")
+    comparison_path = cli_temp_path("benchmark-comparison-artifact-informational-output")
+    begin
+      write_cli_benchmark_report(baseline_path, 1.0, 1.0, iterations: 1)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "memory", "--iterations", "1",
+         "--baseline", baseline_path, "--comparison-output", comparison_path]
+      ).should eq(0)
+
+      data = JSON.parse(File.read(comparison_path))
+      data["regressions"].as_i.should be >= 1
+      data["passed"].as_bool.should be_false
+      data["enforced"].as_bool.should be_false
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+      File.delete(comparison_path) if File.exists?(comparison_path)
+    end
+  end
+
+  it "rejects a comparison artifact without a baseline" do
+    comparison_path = cli_temp_path("benchmark-comparison-artifact-no-baseline")
+    begin
+      CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "memory", "--iterations", "1",
+         "--comparison-output", comparison_path]
+      ).should eq(1)
+    ensure
+      File.delete(comparison_path) if File.exists?(comparison_path)
+    end
+  end
+
+  it "rejects a comparison artifact that would overwrite the benchmark report" do
+    baseline_path = cli_temp_path("benchmark-comparison-artifact-same-path-baseline")
+    report_path = cli_temp_path("benchmark-comparison-artifact-same-path-output")
+    begin
+      write_cli_benchmark_report(baseline_path, 1_000_000.0, 1_000_000.0, iterations: 1)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "memory", "--iterations", "1",
+         "--baseline", baseline_path, "--format", "json", "--output", report_path,
+         "--comparison-output", report_path]
+      ).should eq(1)
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+      File.delete(report_path) if File.exists?(report_path)
+    end
+  end
+
+  it "rejects a comparison artifact that would overwrite the baseline" do
+    baseline_path = cli_temp_path("benchmark-comparison-artifact-overwrite-baseline")
+    begin
+      write_cli_benchmark_report(baseline_path, 1_000_000.0, 1_000_000.0, iterations: 1)
+
+      CogUtil::ProfilingCLI.new.execute(
+        ["benchmark", "--suite", "memory", "--iterations", "1",
+         "--baseline", baseline_path, "--comparison-output", baseline_path]
+      ).should eq(1)
+
+      data = JSON.parse(File.read(baseline_path))
+      data["schema_version"].as_i.should eq(1)
+      data["suite"].as_s.should eq("memory")
+    ensure
+      File.delete(baseline_path) if File.exists?(baseline_path)
+    end
+  end
 end

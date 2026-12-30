@@ -101,6 +101,11 @@ The profiling tools include a comprehensive CLI:
 ./tools/profiler benchmark --suite memory --iterations 10 \
   --baseline memory-baseline.json --max-regression-percent 5 \
   --fail-on-regression
+
+# Write both the current report and a machine-readable comparison verdict
+./tools/profiler benchmark --suite memory --iterations 10 \
+  --baseline memory-baseline.json --format json --output memory-benchmark.json \
+  --comparison-output memory-comparison.json --fail-on-regression
 ```
 
 Commands return a non-zero status for missing or unreadable input, malformed
@@ -136,6 +141,14 @@ requires `--suite memory` or `all`, uses the same operation, atom-count and
 iteration-count compatibility checks, and can still write the JSON report with
 `--format json --output FILE`. The report is written before the comparison
 verdict, so a failing gate leaves an artifact.
+
+`--comparison-output FILE` writes the one-shot verdict as a second JSON
+artifact. It records the baseline and current labels, operation, atom count,
+iterations, threshold, duration context, per-metric baseline/current/change
+values, the number of regressions, whether the metrics passed, and whether
+`--fail-on-regression` was enforced. The artifact is written even when the gate
+fails, so CI can upload the verdict alongside the benchmark report. It requires
+`--baseline` and must not point at the same file as `--output`.
 
 ## Performance Monitoring
 
