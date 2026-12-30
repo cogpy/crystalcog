@@ -91,6 +91,21 @@ The profiling tools include a comprehensive CLI:
 # Write a machine-readable report for artifacts and trend tracking
 ./tools/profiler benchmark --suite memory --iterations 10 \
   --format json --output memory-benchmark.json
+
+# Compare a new memory report against a known-good baseline
+./tools/profiler compare --baseline memory-baseline.json \
+  --current memory-benchmark.json --max-regression-percent 5 \
+  --fail-on-regression
+
+# Run the benchmark and gate it against a baseline in one step
+./tools/profiler benchmark --suite memory --iterations 10 \
+  --baseline memory-baseline.json --max-regression-percent 5 \
+  --fail-on-regression
+
+# Write both the current report and a machine-readable comparison verdict
+./tools/profiler benchmark --suite memory --iterations 10 \
+  --baseline memory-baseline.json --format json --output memory-benchmark.json \
+  --comparison-output memory-comparison.json --fail-on-regression
 ```
 
 Commands return a non-zero status for missing or unreadable input, malformed
@@ -108,6 +123,32 @@ JSON document (`schema_version`, operation, atom count, duration, retained and
 allocated bytes per atom, and the requested budgets with their pass/fail
 state). The report is written even when a budget fails, so a failing CI run
 still leaves an artifact; the process exit status remains non-zero.
+
+`compare` accepts two of those `schema_version: 1` memory reports in addition
+to profile-session exports. Benchmark comparisons require the same operation,
+atom count and iteration count in both reports, and compare `retained_bytes_per_atom` and
+`allocated_bytes_per_atom` against the baseline. `--max-regression-percent`
+sets the allowed increase (default 5%; must be finite and non-negative), while
+`--fail-on-regression` turns a detected regression into a non-zero exit. A
+zero baseline is treated as a regression when the current value grows;
+duration is printed for context but is not gated because it is noisier than
+the byte-per-atom metrics. Without `--fail-on-regression`, benchmark
+comparisons remain informational.
+
+`benchmark --baseline FILE` runs the same comparison immediately after the
+memory benchmark, so CI does not need a separate `compare` invocation. It
+requires `--suite memory` or `all`, uses the same operation, atom-count and
+iteration-count compatibility checks, and can still write the JSON report with
+`--format json --output FILE`. The report is written before the comparison
+verdict, so a failing gate leaves an artifact.
+
+`--comparison-output FILE` writes the one-shot verdict as a second JSON
+artifact. It records the baseline and current labels, operation, atom count,
+iterations, threshold, duration context, per-metric baseline/current/change
+values, the number of regressions, whether the metrics passed, and whether
+`--fail-on-regression` was enforced. The artifact is written even when the gate
+fails, so CI can upload the verdict alongside the benchmark report. It requires
+`--baseline` and must not point at the same file as `--output`.
 
 ## Performance Monitoring
 
